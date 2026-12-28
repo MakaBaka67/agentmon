@@ -7,7 +7,7 @@ from agentmon import paths, store
 from agentmon.hooks import claude_code as cc
 from agentmon.tail import RunWatcher
 
-BASE = {"session_id": "sess-1", "transcript_path": "/nope", "cwd": "/home/joe/repos/webapp"}
+BASE = {"session_id": "sess-1", "transcript_path": "/nope", "cwd": "/home/dev/repos/webapp"}
 
 
 def payload(name, **fields):

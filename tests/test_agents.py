@@ -14,7 +14,7 @@ from agentmon.tail import RunWatcher
 
 def send(agent, run_id, *payloads):
     for p in payloads:
-        raw = json.dumps({"session_id": run_id, "cwd": "/home/joe/repos/webapp", **p})
+        raw = json.dumps({"session_id": run_id, "cwd": "/home/dev/repos/webapp", **p})
         assert agents.handle(agent, io.StringIO(raw)) == 0
     w = RunWatcher(paths.run_file(run_id))
     w.poll()
