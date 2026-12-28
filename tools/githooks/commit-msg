@@ -1,0 +1,3 @@
+#!/bin/sh
+PY=$(command -v python || command -v python3) || { echo "no Python: cannot check"; exit 1; }
+exec "$PY" tools/check_repo_data.py --message "$1"

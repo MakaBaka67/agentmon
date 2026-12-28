@@ -1,0 +1,2 @@
+# Approved exceptions for tools/check_repo_data.py. Read from the index, so stage changes.
+# rule | path | first 16 characters of the SHA-256 of the matched text or image | reason
