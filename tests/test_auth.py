@@ -79,7 +79,12 @@ def test_redirect_never_leaves_the_site(anon, token):
     assert res.status_code == 303 and res.headers["location"] == "/evil.example/path"
 
 
-def test_cookie_authenticates_the_event_stream(anon, token):
+def test_cookie_authenticates_the_event_stream(anon, token, monkeypatch):
+    async def one_frame(*args, **kwargs):
+        yield ": ok\n\n"
+
+    # the real stream never ends, and the test client on Python 3.10 waits for it
+    monkeypatch.setattr(server, "stream_snapshots", one_frame)
     run = _seed()
     with anon.stream("GET", f"/api/stream?run={run}", cookies={"agentmon_token": token}) as res:
         assert res.status_code == 200 and res.headers["content-type"].startswith("text/event-stream")
