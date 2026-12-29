@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import inspect
 import io
@@ -21,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentmon import events, paths, sink, tail
+from agentmon import cli, events, llm, paths, sink, tail
 from agentmon.hooks import agents
 from agentmon.hooks import claude_code as cc
 from agentmon.store import Run
@@ -710,3 +711,221 @@ def test_hook_does_not_load_modules_it_does_not_need():
             "print([m for m in ('traceback', 'shlex', 'ctypes') if m in sys.modules])")
     assert agentmon(["-c", code], json.dumps(TOOL).encode()).strip() == b"[]"
     assert [e["type"] for e in stored("s")] == ["step_start"]
+
+
+ANSWER = {"choices": [{"message": {"content": "SECRET-ANSWER"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+
+def watched(create, **kw):
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    return llm.watch(client, **kw).chat.completions.create
+
+
+def test_llm_notes_a_failed_write_and_still_returns_the_answer(monkeypatch):
+    full_disk_for(monkeypatch, lambda data: b'"type":"step_start"' in data)
+    ask = {"model": "m", "messages": [{"role": "user", "content": "SECRET-PROMPT"}]}
+    assert watched(lambda **kw: ANSWER, run="s")(**ask) is ANSWER
+    assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_end", "usage"]
+    assert recorded() == [("runs/s.jsonl", "s", "step_start", "OSError 28")]
+    assert sink.failures(paths.run_file("s")) == 1 and sink.failures(paths.run_file("other")) == 0
+
+    def fail(**kw):
+        raise ConnectionError("from the provider")
+
+    full_disk_for(monkeypatch, lambda data: True)  # the log as well
+    with pytest.raises(ConnectionError, match="from the provider"):
+        watched(fail, run="s")(**ask)
+
+
+def test_llm_notes_a_refused_event_because_nobody_else_hears_of_it():
+    assert watched(lambda **kw: ANSWER, run="s", agent="")(messages=[]) is ANSWER
+    assert recorded() == [("runs/s.jsonl", "s", etype, "EventError missing_field")
+                          for etype in ("agent_start", "step_start", "usage")]
+    assert [e["type"] for e in stored("s")] == ["run_start", "step_end"]
+
+
+class NoText:
+    def __str__(self):
+        raise RuntimeError("SECRET-MESSAGE")
+
+
+def nested():
+    value = []
+    for _ in range(200_000):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize("content, error", [([NoText()], "RuntimeError"), (nested(), "RecursionError")],
+                         ids=["no text", "nested"])
+def test_llm_notes_a_step_start_that_cannot_be_built(content, error):
+    assert watched(lambda **kw: ANSWER, run="s")(messages=[{"content": content}]) is ANSWER
+    assert recorded() == [("runs/s.jsonl", "s", "step_start", error)]
+    assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_end", "usage"]
+
+
+@pytest.mark.parametrize("kind", ["plain", "awaited"])
+@pytest.mark.parametrize("answer, error", [
+    ({"choices": [{"message": {"content": [{"type": "text", "text": "SECRET-ANSWER"}]}}]}, "AttributeError"),
+    ({"choices": [], "usage": {"prompt_tokens": "SECRET-ANSWER"}}, "ValueError"),
+    ({"choices": {"SECRET-ANSWER": 1}}, "KeyError"),
+], ids=["parts", "usage", "choices"])
+def test_llm_notes_a_step_end_that_cannot_be_built(answer, error, kind):
+    async def later():
+        return answer
+
+    result = watched(lambda **kw: later() if kind == "awaited" else answer, run="s")(messages=[])
+    assert (asyncio.run(result) if kind == "awaited" else result) is answer
+    assert recorded() == [("runs/s.jsonl", "s", "step_end", error)]
+    assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_start"]
+
+
+def test_llm_notes_a_streamed_step_end_that_cannot_be_built():
+    chunks = [{"choices": [], "usage": {"prompt_tokens": "SECRET-ANSWER"}}]
+    assert list(watched(lambda **kw: iter(chunks), run="s")(messages=[], stream=True)) == chunks
+    assert recorded() == [("runs/s.jsonl", "s", "step_end", "ValueError")]
+
+
+class OddError(Exception):
+    @property
+    def status_code(self):
+        raise RuntimeError("SECRET-MESSAGE")
+
+
+@pytest.mark.parametrize("kind", ["plain", "awaited", "streamed"])
+def test_llm_raises_the_providers_error_even_if_it_cannot_be_summed_up(kind):
+    error = OddError("from the provider")
+
+    def fail(**kw):
+        raise error
+
+    async def fail_later():
+        raise error
+
+    def chunks():
+        yield {"choices": []}
+        raise error
+
+    create = {"plain": fail, "awaited": lambda **kw: fail_later(), "streamed": lambda **kw: chunks()}[kind]
+    with pytest.raises(OddError) as caught:
+        result = watched(create, run="s")(messages=[], stream=kind == "streamed")
+        asyncio.run(result) if kind == "awaited" else list(result)
+    assert caught.value is error
+    assert recorded() == [("runs/s.jsonl", "s", "step_end", "RuntimeError")]
+    assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_start"]
+
+
+def test_an_llm_event_and_its_failure_line_share_one_wait(monkeypatch):
+    waits = blocked(monkeypatch, 32)
+    llm._Watch("s", "a", None).emit("note", text="x")
+    assert waits and sum(waits) <= 0.05
+
+
+def test_web_notes_a_failed_write_for_its_own_file_only(client, monkeypatch):
+    full_disk_for(monkeypatch, lambda data: b'"run":"b"' in data)
+    batch = [{"type": "note", "run": run, "text": "SECRET-TEXT"} for run in ("a", "b")]
+    res = client.post("/api/events", json=batch)  # raises whatever leaves the app: uvicorn would print its message
+    assert res.status_code == 500 and res.json() == {"error": "the events could not be confirmed as stored"}
+    assert len(stored("a")) == 1 and recorded() == [("runs/b.jsonl", "b", "note", "OSError 28")]
+    assert sink.failures(paths.run_file("a")) == 0 and sink.failures(paths.run_file("b")) == 1
+    assert client.post("/api/events", json=[batch[0], {"type": "nope", "run": "a"}]).status_code == 400
+    assert sink.failures(paths.run_file("a")) == 0  # refused and answered: no write was tried
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_emit_notes_a_failed_write_and_says_so(monkeypatch, capsys, short):
+    if short:
+        real = os.write
+        monkeypatch.setattr(sink.os, "write", lambda fd, data: real(fd, data if b'"error"' in data else data[:9]))
+    else:
+        full_disk_for(monkeypatch, lambda data: b'"error"' not in data)
+    # A field can replace the type: the event's own type is noted.
+    assert cli.main(["emit", "run_start", "--run", "s", "--set", "type=note", "--set", "text=SECRET-TEXT", "-v"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("not confirmed: ") and err.count("\n") == 1 and "SECRET" not in err
+    assert recorded() == [("runs/s.jsonl", "s", "note", "NotConfirmed" if short else "OSError 28")]
+    assert sink.failures(paths.run_file("s")) == 1
+
+
+def test_a_refused_single_emit_is_reported_but_not_noted():
+    assert cli.main(["emit", "step_start", "--run", "s"]) == 2
+    assert not (paths.home() / "hook-errors.log").exists()
+
+
+def test_emit_from_stdin_notes_a_failed_write_and_goes_on(monkeypatch, capsys):
+    full_disk_for(monkeypatch, lambda data: b'"run":"b"' in data)
+    lines = [{"type": "note", "run": run, "text": f"SECRET-{i}"} for i, run in enumerate("aba")]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(map(json.dumps, lines))))
+    assert cli.main(["emit", "-"]) == 1
+    assert [e["text"] for e in stored("a")] == ["SECRET-0", "SECRET-2"] and stored("b") == []
+    assert recorded() == [("runs/b.jsonl", "b", "note", "OSError 28")]
+    assert sink.failures(paths.run_file("a")) == 0 and sink.failures(paths.run_file("b")) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("not confirmed: ") and err.count("\n") == 1 and "SECRET" not in err
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"type": "nope", "run": "a"}\n'))
+    assert cli.main(["emit", "-"]) == 1
+    assert sink.failures(paths.run_file("a")) == 0  # refused and reported: no write was tried
+
+
+@pytest.mark.parametrize("ts", ["1766966400000", "549755813888", "1e300", "1" + "0" * 400, "[1]",
+                                '"9999-12-31T23:59:59-05:00"', '"0001-01-01T00:30:00Z"'])
+def test_emit_refuses_a_ts_that_is_no_date(monkeypatch, capsys, ts):
+    assert cli.main(["emit", "note", "--run", "s", "--set", "text=x", "--set", f"ts={ts}"]) == 2
+    lines = [f'{{"type": "note", "text": "bad", "ts": {ts}}}', '{"type": "note", "text": "good", "ts": 1766966400}']
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(lines)))
+    assert cli.main(["emit", "-", "--run", "s"]) == 1
+    assert [e["text"] for e in stored("s")] == ["good"]
+    first, second = capsys.readouterr().err.splitlines()
+    assert first.startswith("invalid event: ") and second.startswith("skipped: ")
+    assert not (paths.home() / "hook-errors.log").exists()  # no write was tried
+
+
+def test_emit_takes_the_same_ts_as_emit_from_stdin(monkeypatch):
+    ts = "2026-01-02T03:04:05.000Z"
+    assert cli.main(["emit", "note", "--run", "s", "--set", "text=x", "--set", f"ts={ts}"]) == 0
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"type": "note", "text": "x", "ts": ts})))
+    assert cli.main(["emit", "-", "--run", "s"]) == 0
+    assert [e["ts"] for e in stored("s")] == [ts, ts]
+
+
+def test_emit_from_stdin_keeps_an_iso_ts_as_it_was_sent():
+    ts = "2026-01-02T03:04:05+05:00"
+    agentmon(["-m", "agentmon", "emit", "-", "--run", "s"], json.dumps({"type": "note", "text": "x", "ts": ts}).encode())
+    assert [e["ts"] for e in stored("s")] == [ts]
+
+
+def test_emit_from_stdin_exits_1_when_nobody_reads_stderr():
+    unread, stderr = os.pipe()
+    os.close(unread)
+    try:
+        done = subprocess.run([sys.executable, "-m", "agentmon", "emit", "-", "--run", "s"], stderr=stderr, check=False,
+                              input=b'{"type": "nope"}\n{"type": "nope"}\n{"type": "note", "text": "good"}\n')
+    finally:
+        os.close(stderr)
+    assert done.returncode == 1 and [e["text"] for e in stored("s")] == ["good"]
+
+
+class Unwritable(io.StringIO):
+    def write(self, text):
+        raise OSError(errno.EPIPE, "nobody reads this")
+
+
+@pytest.mark.parametrize("number", [errno.ENOSPC, "SECRET", 10**30])
+@pytest.mark.parametrize("stderr", [io.StringIO, Unwritable])
+def test_emit_from_stdin_goes_on_whatever_the_error_or_stderr(monkeypatch, number, stderr):
+    real, err = sink.append, stderr()
+
+    def append(event):
+        if event["text"] == "lost":
+            raise OSError(number, "SECRET-MESSAGE")
+        return real(event)
+
+    monkeypatch.setattr(sink, "append", append)
+    monkeypatch.setattr(sys, "stderr", err)
+    lines = ['{"type": "note", "text": "lost"}', '{"type": "nope"}', '{"type": "note", "text": "good"}']
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(lines)))
+    assert cli.main(["emit", "-", "--run", "s"]) == 1
+    assert [e["text"] for e in stored("s")] == ["good"]
+    assert len(recorded()) == 1 and "SECRET" not in err.getvalue()
+    if stderr is io.StringIO:
+        assert [line.split(":")[0] for line in err.getvalue().splitlines()] == ["not confirmed", "skipped"]

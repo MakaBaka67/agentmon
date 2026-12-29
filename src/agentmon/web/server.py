@@ -187,7 +187,12 @@ def create_app(run: str | None = None, token: str | None = None) -> FastAPI:
                 return JSONResponse({"error": f"event {i}: {reason}", "code": exc.code}, status_code=400)
             prepared.append(item)
         for item in prepared:  # check everything first so a bad batch writes nothing
-            sink.append(item)
+            try:
+                sink.append(item)
+            except OSError as exc:
+                sink.record_failure(sink.target_file(item["run"]), item["run"], item["type"], exc)
+                # Not raised again: uvicorn would print the message, which can name the run or the path.
+                return JSONResponse({"error": "the events could not be confirmed as stored"}, status_code=500)
         return JSONResponse({"accepted": len(prepared)})
 
     return app

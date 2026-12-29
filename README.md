@@ -87,7 +87,7 @@ agentmon uninstall-hooks --agent codex
 | `kimi` | `~/.kimi/config.toml` | user | Adds one `# >>> agentmon … # <<< agentmon` block of `[[hooks]]`; Kimi's hooks are Beta. A top-level `hooks = []` is commented out while installed (uninstall restores it); a non-empty one is refused. If Kimi rewrites its config the block may be dropped: re-run `install-hooks`. Tool calls made inside a subagent show on the main agent. |
 
 These payloads are taken from each CLI's hooks reference, not from captured sessions. If a CLI changes
-its fields, steps may show up missing or oddly titled; hook errors are logged to `~/.agentmon/hook-errors.log`.
+its fields, steps may show up missing or oddly titled; hook errors and other unconfirmed writes are logged to `~/.agentmon/hook-errors.log`.
 On Windows, hook commands are written for a POSIX-style shell (Git Bash), as for Claude Code.
 
 ## Watch API calls (OpenAI, DeepSeek, Kimi, Qwen, Gemini...)

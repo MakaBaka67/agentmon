@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from . import __version__, fmt, paths
@@ -101,6 +102,43 @@ def cmd_uninstall_hooks(args) -> int:
     return 0
 
 
+def _warn(text: str) -> None:
+    try:
+        print(text, file=sys.stderr)
+    except (OSError, ValueError):  # nobody can read it: the exit code still tells
+        try:  # keep the interpreter's exit flush from failing too: it would change the exit code
+            sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+        except OSError:
+            pass
+
+
+def _epoch(ts) -> float:
+    """``ts`` as epoch seconds. Refuses one no date can hold, for which each system raises its own error."""
+    from . import events
+
+    try:
+        seconds = events.parse_ts(ts)
+        events.now_iso(seconds)
+        fmt.hms(seconds)  # shown in local time, which can cross the last year when UTC does not
+    except events.EventError:
+        raise
+    except (ValueError, OverflowError, OSError) as exc:
+        raise events.EventError(events.REASONS["bad_ts"], "bad_ts") from exc
+    return seconds
+
+
+def _not_confirmed(event: dict, exc: OSError) -> None:
+    from . import sink
+
+    sink.record_failure(sink.target_file(event["run"]), event["run"], event["type"], exc)
+    # The system's own text for the number: the exception's message could name the run.
+    try:
+        reason = os.strerror(exc.errno) if exc.errno else "only a part was written"
+    except (TypeError, ValueError, OverflowError):
+        reason = "unknown error"
+    _warn(f"not confirmed: the event may be missing ({reason})")
+
+
 def cmd_emit(args) -> int:
     from . import events, sink
 
@@ -117,10 +155,14 @@ def cmd_emit(args) -> int:
                     ev["run"] = args.run
                 ev.setdefault("v", events.SCHEMA_VERSION)
                 ev.setdefault("ts", events.now_iso())
+                _epoch(ev["ts"])
                 sink.append(events.validate(ev))
             except (ValueError, events.EventError) as exc:
                 bad += 1
-                print(f"skipped: {exc}", file=sys.stderr)
+                _warn(f"skipped: {exc}")
+            except OSError as exc:
+                bad += 1
+                _not_confirmed(ev, exc)
         return 1 if bad else 0
     if not args.run:
         print("--run is required", file=sys.stderr)
@@ -130,10 +172,18 @@ def cmd_emit(args) -> int:
         key, _, value = item.partition("=")
         fields[key] = _parse_value(value)
     try:
-        path = sink.append(events.make(args.type, args.run, **fields))
+        if fields.get("ts") is not None:
+            fields["ts"] = _epoch(fields["ts"])
+        event = events.make(args.type, args.run, **fields)
+        sink.encode(event)
     except events.EventError as exc:
-        print(f"invalid event: {exc}", file=sys.stderr)
+        _warn(f"invalid event: {exc}")
         return 2
+    try:
+        path = sink.append(event)
+    except OSError as exc:
+        _not_confirmed(event, exc)
+        return 1
     if args.verbose:
         print(path)
     return 0

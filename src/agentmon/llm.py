@@ -20,7 +20,7 @@ import uuid
 from typing import Any
 
 from . import events, paths, sink
-from .hooks.claude_code import _clip_json, _short
+from .hooks.claude_code import _clip_json, _report, _short
 
 
 def _get(obj: Any, *names: str) -> Any:
@@ -33,17 +33,22 @@ def _get(obj: Any, *names: str) -> Any:
 
 
 class _Watch:
-    """Event emitter for one watched client; a monitoring failure is swallowed, never raised."""
+    """Event emitter for one watched client; a monitoring failure is noted in the failure log, never raised."""
 
     def __init__(self, run: str, agent: str, model: str | None) -> None:
         self.run, self.agent, self.model = run, agent, model
         self.totals = {"in": 0, "out": 0, "cache_read": 0}
 
     def emit(self, etype: str, **fields: Any) -> None:
+        delays = sink.retry_delays()  # one wait for the event and its failure line
         try:
-            sink.append(events.make(etype, self.run, **fields))
-        except Exception:  # noqa: BLE001
-            pass
+            sink.append(events.make(etype, self.run, **fields), delays=delays)
+        except Exception as exc:  # noqa: BLE001 - refused events too: nobody else hears of them
+            _report(self.run, etype, exc, delays)
+
+    def lost(self, etype: str, exc: Exception) -> None:
+        """Note an event that could not even be built."""
+        _report(self.run, etype, exc, sink.retry_delays())
 
     def start(self, kwargs: dict) -> str:
         sid = f"llm-{uuid.uuid4().hex[:8]}"
@@ -51,24 +56,38 @@ class _Watch:
             messages = kwargs.get("messages")  # the SDK accepts any iterable; only look at lists
             last = _get(messages[-1], "content") if isinstance(messages, (list, tuple)) and messages else None
             text = last if isinstance(last, str) else ""
-            self.emit("step_start", step=sid, agent=self.agent, tool="LLM",
-                      title=f"{kwargs.get('model') or 'model'} · {_short(text, 28)}".rstrip(" ·"), input=_clip_json(last))
+            title, clipped = f"{kwargs.get('model') or 'model'} · {_short(text, 28)}".rstrip(" ·"), _clip_json(last)
             self.model = kwargs.get("model") or self.model
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            self.lost("step_start", exc)
+        else:
+            self.emit("step_start", step=sid, agent=self.agent, tool="LLM", title=title, input=clipped)
         return sid
 
     def fail(self, sid: str, exc: BaseException) -> None:
         # Class and HTTP status only: provider error text can echo (part of) the API key.
-        status = getattr(exc, "status_code", None)
-        self.emit("step_end", step=sid, agent=self.agent, status="error",
-                  summary=f"{type(exc).__name__}{f' {status}' if status else ''}")
+        try:
+            status = getattr(exc, "status_code", None)
+            summary = f"{type(exc).__name__}{f' {status}' if status else ''}"
+        except Exception as err:  # noqa: BLE001 · the caller must get the provider's error, not this one
+            self.lost("step_end", err)
+        else:
+            self.emit("step_end", step=sid, agent=self.agent, status="error", summary=summary)
 
     def finish(self, sid: str, text: str | None, tool_calls: list[str], usage: Any) -> None:
         try:
             self._finish(sid, text, tool_calls, usage)
-        except Exception:  # noqa: BLE001 · odd provider output must not reach the caller
-            pass
+        except Exception as exc:  # noqa: BLE001 · odd provider output must not reach the caller
+            self.lost("step_end", exc)  # emit never raises, so no event was tried yet
+
+    def finish_response(self, sid: str, resp: Any) -> None:
+        try:
+            text, calls = self.observe(resp)
+            usage = _get(resp, "usage")
+        except Exception as exc:  # noqa: BLE001
+            self.lost("step_end", exc)
+        else:
+            self.finish(sid, text, calls, usage)
 
     def _finish(self, sid: str, text: str | None, tool_calls: list[str], usage: Any) -> None:
         summary = f"→ {', '.join(tool_calls)}" if tool_calls else (_short(text.strip().splitlines()[0], 48) if text and text.strip() else "ok")
@@ -177,11 +196,10 @@ async def _await(awaitable: Any, watch: _Watch, sid: str, stream: bool) -> Any:
     except BaseException as exc:
         watch.fail(sid, exc)
         raise
-    try:
-        text, calls = (None, []) if stream else watch.observe(resp)
-        watch.finish(sid, text, calls, None if stream else _get(resp, "usage"))
-    except Exception:  # noqa: BLE001
-        pass
+    if stream:
+        watch.finish(sid, None, [], None)
+    else:
+        watch.finish_response(sid, resp)
     return resp
 
 
@@ -223,11 +241,7 @@ class _Proxy:
                 return _await(resp, watch, sid, bool(kwargs.get("stream")))
             if kwargs.get("stream"):
                 return _Stream(resp, watch, sid)
-            try:
-                text, calls = watch.observe(resp)
-                watch.finish(sid, text, calls, _get(resp, "usage"))
-            except Exception:  # noqa: BLE001
-                pass
+            watch.finish_response(sid, resp)
             return resp
 
         return call

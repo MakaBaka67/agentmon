@@ -24,7 +24,8 @@ There are three ways to send events:
 Unknown extra fields are kept in the file and ignored by the reducer, so you can add your own.
 
 Numbers must be finite: `NaN`, `Infinity` and `-Infinity` (which some JSON encoders emit) are rejected, as is a
-boolean `ts`. `POST /api/events` answers `400` with `{"error": …, "code": …}`, where `code` is one of
+boolean `ts`. `agentmon emit` also refuses a `ts` that no date can hold, such as one in milliseconds.
+`POST /api/events` answers `400` with `{"error": …, "code": …}`, where `code` is one of
 `not_object`, `unknown_type`, `bad_run`, `missing_field`, `bad_ts`, `bad_status`, `bad_deps`, `non_finite`.
 The reply never echoes what you sent. New run files are created owner-only (`0600`, in a `0700` folder) on POSIX.
 

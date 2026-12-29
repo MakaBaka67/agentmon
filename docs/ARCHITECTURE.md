@@ -25,7 +25,7 @@
   are only imported by `agentmon web` and `agentmon tui`, which ship as the `web` and `tui` extras.
 - **The hooks never interfere.** The hook always exits 0 and writes nothing to stdout, so Claude Code
   treats it as a no-op. Tool and subagent hooks are registered `async`, so they never delay
-  Claude. Failures go to `~/.agentmon/hook-errors.log`.
+  Claude. Failures, and unconfirmed writes from other senders, go to `~/.agentmon/hook-errors.log`.
 - **The reducer is forgiving.** Async hooks can deliver `PostToolUse` before `PreToolUse`. The reducer
   creates the step from whichever event arrives first and never moves a finished step back to running.
 
