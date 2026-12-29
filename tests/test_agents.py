@@ -12,17 +12,20 @@ from agentmon.hooks import claude_code as cc
 from agentmon.tail import RunWatcher
 
 
+PROVIDERS = {"codex": "codex", "qwen": "qwen-code", "gemini": "gemini-cli", "kimi": "kimi-cli"}
+
+
 def send(agent, run_id, *payloads):
     for p in payloads:
         raw = json.dumps({"session_id": run_id, "cwd": "/home/dev/repos/webapp", **p})
         assert agents.handle(agent, io.StringIO(raw)) == 0
-    w = RunWatcher(paths.run_file(run_id))
+    w = RunWatcher(paths.run_file(run_id, PROVIDERS[agent]))
     w.poll()
     return w.run
 
 
-def first_event(run_id):
-    return json.loads(next(x for x in paths.run_file(run_id).read_text().splitlines() if x))
+def first_event(run_id, provider):
+    return json.loads(next(x for x in paths.run_file(run_id, provider).read_text().splitlines() if x))
 
 
 # --------------------------------------------------------------------------- Codex / Qwen
@@ -39,7 +42,7 @@ def test_codex_session_and_token_totals():
          "token_usage": {"input_tokens": 50, "output_tokens": 5, "cached_input_tokens": 20}},
         {"hook_event_name": "SessionEnd", "reason": "other"},
     )
-    assert first_event("cx")["source"] == "codex:startup"
+    assert first_event("cx", "codex")["source"] == "codex:startup"
     assert run.agents["main"].name == "Codex" and run.agents["main"].model == "gpt-5-codex"
     assert run.steps["t1"].status == "done" and run.steps["t1"].title == "Bash · pytest -q"
     assert run.steps["t2"].title == "apply_patch · main.py"
@@ -57,7 +60,7 @@ def test_qwen_session_uses_shared_mapping():
          "tool_input": {"command": "npm test"}},
         {"hook_event_name": "PostToolUseFailure", "tool_name": "run_shell_command", "tool_use_id": "q1", "error": "exit 1"},
     )
-    assert first_event("qw")["source"] == "qwen-code:startup"
+    assert first_event("qw", "qwen-code")["source"] == "qwen-code:startup"
     assert run.agents["main"].name == "Qwen"
     assert run.steps["q1"].status == "error" and run.steps["q1"].title == "run_shell_command · npm test"
 
@@ -78,7 +81,7 @@ def test_gemini_session():
         {"hook_event_name": "AfterAgent", "prompt_response": "Done."},
         {"hook_event_name": "SessionEnd", "reason": "exit"},
     )
-    assert first_event("gm")["source"] == "gemini-cli:startup"
+    assert first_event("gm", "gemini-cli")["source"] == "gemini-cli:startup"
     done = [s for s in run.steps.values() if s.tool == "run_shell_command"]
     assert len(done) == 1 and done[0].status == "done" and done[0].summary == "3 passed"
     bad = [s for s in run.steps.values() if s.tool == "read_file"]
@@ -120,7 +123,7 @@ def test_kimi_session_with_subagent():
         {"hook_event_name": "StopFailure", "error_type": "rate_limit", "error_message": "429"},
         {"hook_event_name": "SessionEnd", "reason": "exit"},
     )
-    assert first_event("km")["source"] == "kimi-cli:startup"
+    assert first_event("km", "kimi-cli")["source"] == "kimi-cli:startup"
     by_title = {s.title: s for s in run.steps.values() if s.tool == "Shell"}
     assert by_title["Shell · pytest"].status == "done" and by_title["Shell · pytest"].summary == "5 passed"
     assert by_title["Shell · false"].status == "error"
@@ -239,7 +242,7 @@ def test_cli_hook_agent_flag(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"hook_event_name": "SessionStart", "session_id": "viacli"})))
     assert cli.main(["hook", "--agent", "codex"]) == 0
     assert capsys.readouterr().out == "{}"
-    assert first_event("viacli")["source"] == "codex:startup"
+    assert first_event("viacli", "codex")["source"] == "codex:startup"
 
 
 def test_install_message_names_the_cli(capsys):
@@ -339,7 +342,7 @@ def test_pairing_trouble_does_not_cost_the_event(monkeypatch):
                {"hook_event_name": "AfterTool", "tool_name": "glob", "tool_input": {"pattern": "*"},
                 "tool_response": {"returnDisplay": "1 file"}})
     assert [s.status for s in run.steps.values()] == ["done"]  # start and end meet on the deterministic fallback id
-    assert not (paths.home() / "hook-errors.log").exists()
+    assert (paths.home() / "hook-errors.log").read_bytes() == b""  # reading the run creates it
 
 
 def test_codex_usage_survives_a_broken_state_file(monkeypatch):

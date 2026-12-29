@@ -71,7 +71,7 @@ def translate(payload: dict, flavor: str, now: float | None = None) -> list[dict
     out: list[dict] = []
 
     def ev(etype: str, **fields: Any) -> None:
-        out.append(events.make(etype, run, ts=ts, **fields))
+        out.append(events.make(etype, run, ts=ts, provider=cfg["label"], **fields))
 
     if name == "SessionStart":
         cwd = payload.get("cwd")

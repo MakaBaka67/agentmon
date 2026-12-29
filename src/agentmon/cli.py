@@ -30,6 +30,14 @@ def _parse_value(text: str):
         return text
 
 
+def _name_other_files(run: str | None) -> None:
+    from .tail import find
+
+    others = find(run)[1:] if run and run != "latest" else []
+    if others:
+        _warn(f"opening the newest of {len(others) + 1} runs that match; the others: " + "  ".join(r.key for r in others))
+
+
 def cmd_web(args) -> int:
     try:
         from .web.server import serve
@@ -38,6 +46,7 @@ def cmd_web(args) -> int:
             print(WEB_HINT, file=sys.stderr)
             return 2
         raise
+    _name_other_files(args.run)
     return serve(run=args.run, host=args.host, port=args.port, open_browser=args.open)
 
 
@@ -49,6 +58,7 @@ def cmd_tui(args) -> int:
             print(TUI_HINT, file=sys.stderr)
             return 2
         raise
+    _name_other_files(args.run)
     return launch(run=args.run, view=args.view)
 
 
@@ -130,7 +140,8 @@ def _epoch(ts) -> float:
 def _not_confirmed(event: dict, exc: OSError) -> None:
     from . import sink
 
-    sink.record_failure(sink.target_file(event["run"]), event["run"], event["type"], exc)
+    target = sink.target_file(event["run"], provider=event.get("provider"))
+    sink.record_failure(target, event["run"], event["type"], exc)
     # The system's own text for the number: the exception's message could name the run.
     try:
         reason = os.strerror(exc.errno) if exc.errno else "only a part was written"
@@ -207,7 +218,7 @@ def cmd_runs(args) -> int:
         print(f"No runs yet in {paths.runs_dir()}")
         return 0
     for r in runs[: args.limit]:
-        print(f"{fmt.hms(r.mtime)}  {r.id[:36]:<36}  {fmt.truncate(r.title or '', 40)}")
+        print(f"{fmt.hms(r.mtime)}  {r.id[:36]:<36}  {fmt.truncate(r.title or '', 40):<40}  {r.key}")
     return 0
 
 

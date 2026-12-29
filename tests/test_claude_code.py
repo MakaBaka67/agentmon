@@ -1,7 +1,9 @@
 """Tests for the Claude Code hook adapter and hook installer."""
 
 import io
+import itertools
 import json
+from types import SimpleNamespace
 
 from agentmon import paths, store
 from agentmon.hooks import claude_code as cc
@@ -17,12 +19,14 @@ def payload(name, **fields):
 def feed(*payloads):
     for p in payloads:
         assert cc.handle_stdin(io.StringIO(json.dumps(p))) == 0
-    w = RunWatcher(paths.run_file("sess-1"))
+    w = RunWatcher(paths.run_file("sess-1", "claude-code"))
     w.poll()
     return w.run
 
 
-def test_full_session_maps_to_run():
+def test_full_session_maps_to_run(monkeypatch):
+    ticks = itertools.count()  # each hook gets its own millisecond: within one, ends are listed after messages
+    monkeypatch.setattr(cc, "time", SimpleNamespace(time=lambda: 1_800_000_000 + next(ticks) / 1000))
     run = feed(
         payload("SessionStart", source="startup", model="claude-opus"),
         payload("UserPromptSubmit", prompt="fix the login bug", prompt_id="p1"),
@@ -62,7 +66,7 @@ def test_hook_never_raises_or_prints(capsys):
 def test_disabled_by_env(monkeypatch):
     monkeypatch.setenv("AGENTMON_DISABLE", "1")
     cc.handle_stdin(io.StringIO(json.dumps(payload("SessionStart"))))
-    assert not paths.run_file("sess-1").exists()
+    assert not list(paths.runs_dir().glob("*")) and not list(paths.legacy_dir().glob("*"))
 
 
 def test_titles():

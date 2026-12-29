@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from . import paths
 from .events import REASONS, TYPES, EventError, now_iso, validate
@@ -26,7 +27,7 @@ class NotConfirmed(OSError):
 
 def encode(event: dict) -> bytes:
     """Validate an event and return the exact bytes to store."""
-    validate(event)
+    event = validate(event)
     try:
         line = json.dumps(event, ensure_ascii=False, separators=(",", ":"), default=str, allow_nan=False)
     except ValueError as exc:
@@ -102,15 +103,8 @@ def _open_retrying(path: Path, delays: Iterator[float] | None = None, follow: bo
                 raise
 
 
-def write(path: Path, data: bytes, delays: Iterator[float] | None = None) -> None:
-    """Append ``data`` with a single system call. A failed or short write is reported, never repeated.
-
-    Calls that pass the same ``delays`` iterator share its waits for a blocked file. Otherwise each call has its own.
-    """
-    _write_and_close(_open_retrying(path, delays), data)
-
-
 def _write_and_close(fd: int, data: bytes) -> None:
+    """Append ``data`` with a single system call. A failed or short write is reported, never repeated."""
     try:
         written = os.write(fd, data)
     finally:
@@ -122,10 +116,11 @@ def _write_and_close(fd: int, data: bytes) -> None:
 def _prepare(event: dict, path: Path | None) -> tuple[Path, bytes]:
     event = copy.copy(event)  # the file and the bytes must name the same run, even if the caller changes the event
     data = encode(event)
-    return target_file(event["run"], path), data
+    return target_file(event["run"], path, event.get("provider")), data
 
 
 def append(event: dict, path: Path | None = None, delays: Iterator[float] | None = None) -> Path:
+    """Calls that pass the same ``delays`` share its waits for a blocked file. Otherwise each call has its own."""
     return _store(*_prepare(event, path), delays)
 
 
@@ -134,8 +129,10 @@ def append_many(events: list[dict], path: Path | None = None) -> None:
         _store(target, data)
 
 
-def target_file(run: str, path: Path | None = None) -> Path:
-    return path or paths.run_file(run)
+def target_file(run: str, path: Path | None = None, provider: Any = None) -> Path:
+    if provider is not None and not isinstance(provider, str):
+        provider = json.dumps(provider)  # a number is stored as this text
+    return path or paths.run_file(run, provider)
 
 
 def _failure_log() -> Path:
@@ -146,14 +143,18 @@ def _file_key(path: Path) -> str:
     return f"{path.parent.name}/{path.name}"  # two providers can use the same run id
 
 
+def _refuse_link(info: os.stat_result) -> None:
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError(errno.EPERM, "the file is a link or not a regular file")
+
+
 def _open_log(log: Path, delays: Iterator[float] | None = None, read: bool = False) -> int:
     """Open the failure log for appending, and reading if asked. Refuses a link or a log others could read or change."""
     fd = _open_retrying(log, delays, follow=False, read=read)
     try:
         info = os.fstat(fd)  # the open file itself, whatever happens to its name meanwhile
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
-                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise OSError(errno.EPERM, "the failure log is a link or not a regular file")
+        _refuse_link(info)
         if os.name != "nt" and info.st_mode & 0o077:  # an older version left it open to others
             os.fchmod(fd, info.st_mode & 0o700)
     except OSError:
@@ -206,10 +207,46 @@ def failures(path: Path) -> int | None:
     return count
 
 
+def _same_folder(one: str | Path, two: str | Path) -> bool:
+    try:
+        return os.path.samefile(one, two)
+    except OSError:  # one does not exist yet
+        return os.path.realpath(one) == os.path.realpath(two)
+
+
+def refuse_old_folder(target: Path) -> None:
+    """Before opening, which would already create a file there. By identity: a folder can have several names."""
+    target = str(target).split("\0")[0]  # opening refuses a NUL, but the folder would be created before
+    # Of the name and of what it stands for: a link in the old folder, and a link into it.
+    names = [Path(os.path.realpath(name)) for name in (os.path.dirname(target), target)]
+    folders = {folder for name in names for folder in (name, *name.parents)}
+    old = os.path.realpath(paths.legacy_dir())
+    if Path(old) in folders or (os.path.exists(old) and any(_same_folder(folder, old) for folder in folders)):
+        raise OSError(errno.EPERM, "agentmon never writes to the old runs folder")
+
+
+def _open_run(target: Path, own: bool, delays: Iterator[float] | None) -> int:
+    """Open a run file for appending and check the open file itself, whatever its name meant before."""
+    fd = _open_retrying(target, delays, follow=not own)
+    try:
+        info = os.fstat(fd)
+        if own:
+            _refuse_link(info)
+        else:
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:  # one of its other names can be in the old folder
+                raise OSError(errno.EPERM, "the file has more than one name")
+            refuse_old_folder(target)  # again: a folder can have been replaced since
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _store(target: Path, data: bytes, delays: Iterator[float] | None = None) -> Path:
     # Run logs hold prompts, commands and tool output: agentmon's own folders are owner-only, including ones an
     # older version left at the default mode. A folder the caller chose (AGENTMON_HOME, a custom ``path``) keeps its mode.
-    own = target.parent == paths.runs_dir()
+    own = _same_folder(target.parent, paths.runs_dir())
+    refuse_old_folder(target)
     if own:
         paths.home().mkdir(mode=0o700, parents=True, exist_ok=True)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -219,5 +256,5 @@ def _store(target: Path, data: bytes, delays: Iterator[float] | None = None) -> 
                 os.chmod(folder, 0o700)
             except OSError:  # not ours / read-only: appending still works under its existing mode
                 pass
-    write(target, data, delays)
+    _write_and_close(_open_run(target, own, delays), data)
     return target

@@ -249,8 +249,7 @@ class AgentmonApp(App[None]):
     # ------------------------------------------------------------------ run management
     @staticmethod
     def _scan_files() -> set[Path]:
-        d = paths.runs_dir()
-        return set(d.glob("*.jsonl")) if d.is_dir() else set()
+        return set(tail.run_files())
 
     def _open(self, path: Path | None) -> None:
         """Start watching ``path`` (or show the empty state when there is none)."""

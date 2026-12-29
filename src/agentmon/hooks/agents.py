@@ -22,6 +22,9 @@ SCOPES = {
 }
 DISPLAY = {"claude": "Claude Code", "codex": "Codex", "qwen": "Qwen Code", "gemini": "Gemini CLI", "kimi": "Kimi CLI"}
 
+PROVIDERS = {"claude": "claude-code", "codex": "codex", "qwen": "qwen-code",
+             **{agent: flavor["label"] for agent, flavor in generic.FLAVORS.items()}}
+
 CODEX_EVENTS = {"SessionStart": False, "UserPromptSubmit": True, "PreToolUse": True, "PostToolUse": True,
                 "SubagentStart": True, "SubagentStop": True, "PreCompact": True, "PostModelRequest": False,
                 "Stop": True, "SessionEnd": False}
@@ -62,7 +65,8 @@ def _codex(payload: dict, now: float | None = None) -> list[dict]:
         agent = payload.get("agent_id") or cc.MAIN
         # A failing state file raises into run_hook, which logs it and drops only this usage-only payload.
         totals = pairing.add_tokens(run, agent, _tokens(usage))
-        out.append(events.make("usage", run, ts=time.time() if now is None else now, agent=agent, tokens=totals))
+        out.append(events.make("usage", run, ts=time.time() if now is None else now, provider="codex", agent=agent,
+                               tokens=totals))
     return out
 
 
@@ -78,7 +82,8 @@ def translate(agent: str, payload: dict, now: float | None = None) -> list[dict]
 
 def handle(agent: str = "claude", stream=None) -> int:
     """Entry point for ``agentmon hook --agent X``."""
-    return cc.run_hook(lambda payload: translate(agent, payload), stream, json_stdout=agent in JSON_STDOUT)
+    return cc.run_hook(lambda payload: translate(agent, payload), stream, json_stdout=agent in JSON_STDOUT,
+                       provider=PROVIDERS[agent])
 
 
 # --------------------------------------------------------------------------- kimi (TOML)

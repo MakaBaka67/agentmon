@@ -2,7 +2,7 @@
 
 ``agentmon hook`` is registered as a command hook for the events in ``HOOK_EVENTS``.
 Claude Code passes a JSON payload on stdin; we translate it into agentmon events,
-append them to ``~/.agentmon/runs/<session_id>.jsonl`` and exit 0 with no stdout,
+append them to the session's file in ``~/.agentmon/sessions`` and exit 0 with no stdout,
 which Claude Code treats as a no-op (it never blocks or alters a tool call).
 
 Field names follow the Claude Code hooks reference. Payload fields that the docs
@@ -180,7 +180,7 @@ def translate(payload: dict, now: float | None = None, *, label: str = "claude-c
     out: list[dict] = []
 
     def ev(etype: str, **fields: Any) -> None:
-        out.append(events.make(etype, run, ts=ts, **fields))
+        out.append(events.make(etype, run, ts=ts, provider=label, **fields))
 
     if name == "SessionStart":
         cwd = payload.get("cwd")
@@ -239,18 +239,21 @@ def _run_id(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _report(run: Any, etype: Any, exc: Exception, delays: Iterator[float]) -> None:
+def _report(run: Any, etype: Any, exc: Exception, delays: Iterator[float], provider: Any = None) -> None:
     try:
         run = _run_id(run)
-        sink.record_failure(sink.target_file(run) if run else None, run, etype, exc, delays)
+        target = sink.target_file(run, provider=provider) if run else None
+        sink.record_failure(target, run, etype, exc, delays)
     except Exception:  # noqa: BLE001 – no home folder to name the file in
         pass
 
 
-def run_hook(translate_fn: Callable[[dict], list[dict]], stream=None, json_stdout: bool = False) -> int:
+def run_hook(translate_fn: Callable[[dict], list[dict]], stream=None, json_stdout: bool = False,
+             provider: str | None = None) -> int:
     """Read one hook payload, append its events, return 0. Never raises.
 
-    stdout stays empty, except ``{}`` for CLIs that insist on JSON from every hook.
+    stdout stays empty, except ``{}`` for CLIs that insist on JSON from every hook. ``provider`` is only used to note
+    a failure for which no event names the run.
     """
     run, delays = None, sink.retry_delays()  # one wait for the whole hook, however many events are blocked
     try:
@@ -266,9 +269,10 @@ def run_hook(translate_fn: Callable[[dict], list[dict]], stream=None, json_stdou
                     sink.append(event, delays=delays)
                 except Exception as exc:  # noqa: BLE001 – the other events are still written
                     known = event if isinstance(event, dict) else {}
-                    _report(_run_id(known.get("run")) or run, known.get("type"), exc, delays)
+                    own = _run_id(known.get("run"))
+                    _report(own or run, known.get("type"), exc, delays, known.get("provider") if own else provider)
     except Exception as exc:  # noqa: BLE001 – a monitor must never break the agent
-        _report(run, None, exc, delays)
+        _report(run, None, exc, delays, provider)
     if json_stdout:
         try:
             # bytes if possible: a text stream may add a byte order mark or use UTF-16
@@ -285,7 +289,7 @@ def run_hook(translate_fn: Callable[[dict], list[dict]], stream=None, json_stdou
 
 def handle_stdin(stream=None) -> int:
     """Entry point for ``agentmon hook``. Always returns 0 and never writes to stdout."""
-    return run_hook(translate, stream)
+    return run_hook(translate, stream, provider="claude-code")
 
 
 # --------------------------------------------------------------------------- install

@@ -82,11 +82,12 @@ def test_post_error_does_not_echo_the_senders_input(client):
 
 def test_every_error_code_the_schema_raises_has_a_public_reason():
     for code in ("not_object", "unknown_type", "bad_run", "missing_field", "bad_ts", "bad_status", "bad_deps",
-                 "non_finite", "too_large"):
+                 "bad_field", "non_finite", "too_large"):
         assert code in events.REASONS
     samples = [[], {"type": "x", "run": "r"}, {"type": "note", "run": ""}, {"type": "step_end", "run": "r"},
                {"type": "note", "run": "r", "text": "t", "ts": "?"}, {"type": "step_end", "run": "r", "step": "s", "status": "?"},
-               {"type": "step_end", "run": "r", "step": "s", "deps": [1]}]
+               {"type": "step_end", "run": "r", "step": "s", "deps": [1]},
+               {"type": "note", "run": "r", "text": []}]
     seen = set()
     for sample in samples:
         with pytest.raises(events.EventError) as err:

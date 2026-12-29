@@ -119,11 +119,12 @@ def test_a_write_cut_at_any_byte_costs_at_most_its_own_event(tmp_path, cut):
 def test_parallel_writers_lose_nothing_and_a_live_reader_sees_each_event_once(tmp_path, monkeypatch):
     path, apply, seen = tmp_path / "r.jsonl", Run.apply, Counter()
 
-    def counting(run, event):  # Run.log keeps 500 entries only. One count for all, so a reader that starts over shows
+    def counting(run, event):
         seen[name_of(event)] += 1
         return apply(run, event)
 
     monkeypatch.setattr(Run, "apply", counting)
+    monkeypatch.setattr("agentmon.store.LOG_LIMIT", 10_000)  # so the log of a run holds every event
     procs, live = start_writers(tmp_path, [100] * 12), RunWatcher(path)
     try:
         (tmp_path / "go").touch()
@@ -136,7 +137,9 @@ def test_parallel_writers_lose_nothing_and_a_live_reader_sees_each_event_once(tm
     finally:
         stop(procs)
     live.poll()
-    seen_live = seen.copy()
+    # The final run, not the calls of apply: late events are applied again when the run is rebuilt.
+    seen_live = Counter(name_of({"v": 1, "run": "r", **{key: entry[key] for key in ("ts", "type", "text")}})
+                        for entry in live.run.log)
     seen.clear()
     fresh = RunWatcher(path)
     fresh.poll()
@@ -295,7 +298,7 @@ def test_the_home_folder_can_have_any_name(tmp_path, monkeypatch, old_python):
     sink.append({**EVENT, "text": "second"})
     sink.record_failure(paths.run_file("r"), "r", "note", ValueError())
     assert [e["text"] for e in stored("r")] == ["first", "second"]
-    assert recorded() == [("runs/r.jsonl", "r", "note", "ValueError")] and sink.failures(paths.run_file("r")) == 1
+    assert recorded() == [(named("r"), "r", "note", "ValueError")] and sink.failures(paths.run_file("r")) == 1
 
 
 @pytest.mark.parametrize("old_python", [False, pytest.param(True, marks=pytest.mark.skipif(
@@ -313,15 +316,13 @@ def test_a_path_with_a_nul_is_refused(tmp_path, monkeypatch, old_python):
 def test_blocked_file_is_retried_briefly(tmp_path, monkeypatch, old_python):
     import _winapi
 
-    path = held = tmp_path / "r.jsonl"
+    path = tmp_path / "r.jsonl"
     if old_python:
         act_like_python_3_10(monkeypatch)
         path = tmp_path / "\u65e5\u672c.jsonl"
-        held.touch()
-        os.link(held, path)  # the same file under a name that this test can open in Python 3.10 too
 
     def hold():  # read access, shared with nobody, OPEN_ALWAYS
-        return _winapi.CreateFile(str(held), _winapi.GENERIC_READ, 0, 0, 4, 0x80, 0)
+        return sink._create_file(str(path), _winapi.GENERIC_READ, 0, 0, 4, 0x80, 0)
 
     handle, start = hold(), time.perf_counter()
     try:
@@ -457,8 +458,12 @@ def hook(payload, agent="claude"):
     return agents.handle(agent, io.StringIO(json.dumps(payload)))
 
 
-def stored(run):
-    path = paths.run_file(run)
+def named(run, provider=None):
+    return f"sessions/{paths.run_file(run, provider).name}"
+
+
+def stored(run, provider=None):
+    path = paths.run_file(run, provider)
     return [json.loads(x) for x in path.read_bytes().split(b"\n") if x] if path.exists() else []
 
 
@@ -476,8 +481,8 @@ def full_disk_for(monkeypatch, refused):
 def test_one_failing_event_does_not_cost_the_others(monkeypatch):
     full_disk_for(monkeypatch, lambda data: b'"type":"step_start"' in data)
     assert hook(PROMPT) == 0
-    assert [e["type"] for e in stored("s")] == ["message", "step_end"]
-    assert sink.failures(paths.run_file("s")) == 1
+    assert [e["type"] for e in stored("s", "claude-code")] == ["message", "step_end"]
+    assert sink.failures(paths.run_file("s", "claude-code")) == 1
     assert sink.failures(paths.home() / "sessions" / "s.jsonl") == 0  # the same run id in another folder
 
 
@@ -497,11 +502,11 @@ def test_failure_line_has_no_content(monkeypatch):
     assert b"SECRET" not in text
     lines = [json.loads(x) for x in text.split(b"\n") if x.startswith(b'{"ts"')]
     assert [{k: v for k, v in x.items() if k != "ts"} for x in lines] == [
-        {"file": "runs/s.jsonl", "run": "s", "type": "message", "error": "OSError 28"},
-        {"file": "runs/s.jsonl", "run": "s", "type": None, "error": "ValueError"},
+        {"file": named("s", "claude-code"), "run": "s", "type": "message", "error": "OSError 28"},
+        {"file": named("s"), "run": "s", "type": None, "error": "ValueError"},
         {"file": None, "run": None, "type": None, "error": "JSONDecodeError"},
     ]
-    assert all(x["ts"] for x in lines) and sink.failures(paths.run_file("s")) == 2
+    assert all(x["ts"] for x in lines) and sink.failures(paths.run_file("s")) == sink.failures(paths.run_file("s", "claude-code")) == 1
     sink.record_failure(paths.run_file("s"), "s", "note", events.EventError("SECRET-MESSAGE", "too_large"))
     assert b"EventError too_large" in log.read_bytes() and b"SECRET" not in log.read_bytes()
 
@@ -520,7 +525,7 @@ def test_failure_line_takes_only_known_codes_and_types():
     for etype, exc in [("SECRET", odd), (["SECRET"], both), ("note", events.EventError("x", "SECRET")),
                        ("note", events.EventError("x", ["SECRET"])), ("note", events.EventError("x", "bad_ts"))]:
         sink.record_failure(path, "s", etype, exc)
-    assert recorded() == [("runs/s.jsonl", "s", etype, error) for etype, error in [
+    assert recorded() == [(named("s"), "s", etype, error) for etype, error in [
         (None, "OSError"), (None, "OSError 28"), ("note", "EventError"), ("note", "EventError"),
         ("note", "EventError bad_ts")]]
     assert sink.failures(path) == 5
@@ -538,7 +543,7 @@ def test_a_malformed_event_does_not_cost_the_following_ones(bad):
 def test_a_failure_is_noted_for_the_session_if_the_event_names_no_run(monkeypatch, bad, run):
     full_disk_for(monkeypatch, lambda data: b'"error"' not in data)
     assert cc.run_hook(lambda payload: [{**EVENT, "run": bad}], io.StringIO(json.dumps(PROMPT))) == 0
-    assert [x[:3] for x in recorded()] == [(f"runs/{run}.jsonl", run, "note")]
+    assert [x[:3] for x in recorded()] == [(named(run), run, "note")]
     assert sink.failures(paths.run_file(run)) == 1
 
 
@@ -657,11 +662,11 @@ def test_failures_is_unknown_when_the_log_is_read_only():  # it can be read, but
 def test_a_full_disk_is_counted_if_the_log_can_be_written(monkeypatch):
     full_disk_for(monkeypatch, lambda data: b'"error"' not in data)  # the run file only
     assert hook(TOOL) == 0
-    assert sink.failures(paths.run_file("s")) == 1 and stored("s") == []
+    assert sink.failures(paths.run_file("s", "claude-code")) == 1 and stored("s", "claude-code") == []
     full_disk_for(monkeypatch, lambda data: True)  # the log as well
     assert hook(TOOL) == 0
-    sink.record_failure(paths.run_file("s"), "s", "note", OSError(errno.ENOSPC, "full"))  # never raises
-    assert sink.failures(paths.run_file("s")) == 1
+    sink.record_failure(paths.run_file("s", "claude-code"), "s", "note", OSError(errno.ENOSPC, "full"))  # never raises
+    assert sink.failures(paths.run_file("s", "claude-code")) == 1
 
 
 @pytest.mark.parametrize("agent, answer", [("claude", ""), ("codex", "{}")])
@@ -684,7 +689,7 @@ def agentmon(args, data, encoding="cp1252"):
 
 def test_hook_input_is_utf8_in_any_locale():
     agentmon(["-m", "agentmon", "hook"], json.dumps({**PROMPT, "prompt": UTF8_TEXT}, ensure_ascii=False).encode("utf-8"))
-    assert stored("s")[0]["text"] == UTF8_TEXT
+    assert stored("s", "claude-code")[0]["text"] == UTF8_TEXT
 
 
 @pytest.mark.parametrize("encoding", ["cp1252", "utf-8-sig", "utf-16"])
@@ -710,7 +715,7 @@ def test_hook_does_not_load_modules_it_does_not_need():
     code = ("import sys; from agentmon import cli; cli.main(['hook']); "
             "print([m for m in ('traceback', 'shlex', 'ctypes') if m in sys.modules])")
     assert agentmon(["-c", code], json.dumps(TOOL).encode()).strip() == b"[]"
-    assert [e["type"] for e in stored("s")] == ["step_start"]
+    assert [e["type"] for e in stored("s", "claude-code")] == ["step_start"]
 
 
 ANSWER = {"choices": [{"message": {"content": "SECRET-ANSWER"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
@@ -726,7 +731,7 @@ def test_llm_notes_a_failed_write_and_still_returns_the_answer(monkeypatch):
     ask = {"model": "m", "messages": [{"role": "user", "content": "SECRET-PROMPT"}]}
     assert watched(lambda **kw: ANSWER, run="s")(**ask) is ANSWER
     assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_end", "usage"]
-    assert recorded() == [("runs/s.jsonl", "s", "step_start", "OSError 28")]
+    assert recorded() == [(named("s"), "s", "step_start", "OSError 28")]
     assert sink.failures(paths.run_file("s")) == 1 and sink.failures(paths.run_file("other")) == 0
 
     def fail(**kw):
@@ -739,7 +744,7 @@ def test_llm_notes_a_failed_write_and_still_returns_the_answer(monkeypatch):
 
 def test_llm_notes_a_refused_event_because_nobody_else_hears_of_it():
     assert watched(lambda **kw: ANSWER, run="s", agent="")(messages=[]) is ANSWER
-    assert recorded() == [("runs/s.jsonl", "s", etype, "EventError missing_field")
+    assert recorded() == [(named("s"), "s", etype, "EventError missing_field")
                           for etype in ("agent_start", "step_start", "usage")]
     assert [e["type"] for e in stored("s")] == ["run_start", "step_end"]
 
@@ -760,7 +765,7 @@ def nested():
                          ids=["no text", "nested"])
 def test_llm_notes_a_step_start_that_cannot_be_built(content, error):
     assert watched(lambda **kw: ANSWER, run="s")(messages=[{"content": content}]) is ANSWER
-    assert recorded() == [("runs/s.jsonl", "s", "step_start", error)]
+    assert recorded() == [(named("s"), "s", "step_start", error)]
     assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_end", "usage"]
 
 
@@ -776,14 +781,14 @@ def test_llm_notes_a_step_end_that_cannot_be_built(answer, error, kind):
 
     result = watched(lambda **kw: later() if kind == "awaited" else answer, run="s")(messages=[])
     assert (asyncio.run(result) if kind == "awaited" else result) is answer
-    assert recorded() == [("runs/s.jsonl", "s", "step_end", error)]
+    assert recorded() == [(named("s"), "s", "step_end", error)]
     assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_start"]
 
 
 def test_llm_notes_a_streamed_step_end_that_cannot_be_built():
     chunks = [{"choices": [], "usage": {"prompt_tokens": "SECRET-ANSWER"}}]
     assert list(watched(lambda **kw: iter(chunks), run="s")(messages=[], stream=True)) == chunks
-    assert recorded() == [("runs/s.jsonl", "s", "step_end", "ValueError")]
+    assert recorded() == [(named("s"), "s", "step_end", "ValueError")]
 
 
 class OddError(Exception):
@@ -811,7 +816,7 @@ def test_llm_raises_the_providers_error_even_if_it_cannot_be_summed_up(kind):
         result = watched(create, run="s")(messages=[], stream=kind == "streamed")
         asyncio.run(result) if kind == "awaited" else list(result)
     assert caught.value is error
-    assert recorded() == [("runs/s.jsonl", "s", "step_end", "RuntimeError")]
+    assert recorded() == [(named("s"), "s", "step_end", "RuntimeError")]
     assert [e["type"] for e in stored("s")] == ["run_start", "agent_start", "step_start"]
 
 
@@ -826,7 +831,7 @@ def test_web_notes_a_failed_write_for_its_own_file_only(client, monkeypatch):
     batch = [{"type": "note", "run": run, "text": "SECRET-TEXT"} for run in ("a", "b")]
     res = client.post("/api/events", json=batch)  # raises whatever leaves the app: uvicorn would print its message
     assert res.status_code == 500 and res.json() == {"error": "the events could not be confirmed as stored"}
-    assert len(stored("a")) == 1 and recorded() == [("runs/b.jsonl", "b", "note", "OSError 28")]
+    assert len(stored("a")) == 1 and recorded() == [(named("b"), "b", "note", "OSError 28")]
     assert sink.failures(paths.run_file("a")) == 0 and sink.failures(paths.run_file("b")) == 1
     assert client.post("/api/events", json=[batch[0], {"type": "nope", "run": "a"}]).status_code == 400
     assert sink.failures(paths.run_file("a")) == 0  # refused and answered: no write was tried
@@ -843,7 +848,7 @@ def test_emit_notes_a_failed_write_and_says_so(monkeypatch, capsys, short):
     assert cli.main(["emit", "run_start", "--run", "s", "--set", "type=note", "--set", "text=SECRET-TEXT", "-v"]) == 1
     out, err = capsys.readouterr()
     assert out == "" and err.startswith("not confirmed: ") and err.count("\n") == 1 and "SECRET" not in err
-    assert recorded() == [("runs/s.jsonl", "s", "note", "NotConfirmed" if short else "OSError 28")]
+    assert recorded() == [(named("s"), "s", "note", "NotConfirmed" if short else "OSError 28")]
     assert sink.failures(paths.run_file("s")) == 1
 
 
@@ -858,7 +863,7 @@ def test_emit_from_stdin_notes_a_failed_write_and_goes_on(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(map(json.dumps, lines))))
     assert cli.main(["emit", "-"]) == 1
     assert [e["text"] for e in stored("a")] == ["SECRET-0", "SECRET-2"] and stored("b") == []
-    assert recorded() == [("runs/b.jsonl", "b", "note", "OSError 28")]
+    assert recorded() == [(named("b"), "b", "note", "OSError 28")]
     assert sink.failures(paths.run_file("a")) == 0 and sink.failures(paths.run_file("b")) == 1
     err = capsys.readouterr().err
     assert err.startswith("not confirmed: ") and err.count("\n") == 1 and "SECRET" not in err

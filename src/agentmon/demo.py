@@ -100,6 +100,7 @@ def run(run_id: str = "demo", speed: float = 1.0, instant: bool = False, until: 
     from . import paths
 
     target = path or paths.run_file(run_id)
+    sink.refuse_old_folder(target)  # before anything is deleted
     if target.exists():
         target.unlink()
     if instant:

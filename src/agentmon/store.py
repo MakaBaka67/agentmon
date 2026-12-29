@@ -29,7 +29,10 @@ TEXT_LIMIT = 4000
 def _clip(value: Any, limit: int = TEXT_LIMIT) -> str | None:
     if value is None:
         return None
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2, default=str)
+    try:
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2, default=str)
+    except RecursionError:  # reading a line allows deeper nesting than writing it with indentation
+        return "(nested too deeply to show)"
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -98,6 +101,9 @@ class Run:
         self.log: list[dict] = []
         self.errors = 0
         self.event_count = 0
+        self.key: str | None = None  # which file it is. This and the next two are set by the watcher
+        self.damaged = 0
+        self.unconfirmed: int | None = 0  # None: cannot be known
 
     # ------------------------------------------------------------------ helpers
     def clock(self) -> float:
@@ -150,7 +156,7 @@ class Run:
 
     # ------------------------------------------------------------------ reducer
     def apply(self, ev: dict) -> None:
-        ts = parse_ts(ev["ts"]) if "ts" in ev else time.time()
+        ts = parse_ts(ev["ts"]) if "ts" in ev else self.last_ts
         self.event_count += 1
         self.last_ts = max(self.last_ts, ts)
         if self.started is None or ts < self.started:
@@ -220,7 +226,7 @@ class Run:
         step.tool = ev.get("tool") or step.tool
         if "input" in ev:
             step.input = ev["input"]
-        if "deps" in ev:
+        if ev.get("deps") is not None:  # an empty list says that there are none
             step.deps = [d for d in ev["deps"] if d != sid]
             step.explicit_deps = True
         elif fresh:
@@ -289,8 +295,8 @@ class Run:
         if isinstance(ev.get("tokens"), dict):
             a.tokens = {k: int(v) for k, v in ev["tokens"].items() if isinstance(v, (int, float))}
             a.has_usage = True
-        if isinstance(ev.get("context"), dict):
-            a.context = ev["context"]
+        if isinstance(ev.get("context"), dict) and ev["context"].get("used") is not None:
+            a.context = {k: ev["context"][k] for k in ("used", "max") if k in ev["context"]}  # the rest is not checked
         if isinstance(ev.get("cost"), (int, float)):
             a.cost = float(ev["cost"])
         a.model = ev.get("model") or a.model
@@ -354,8 +360,8 @@ class Run:
         clock = self.clock()
         status = "stale" if self.stale else self.status
         return {
-            "run": {"id": self.id, "title": self.title, "cwd": self.cwd, "source": self.source, "status": status,
-                    "started": self.started, "ended": self.ended, "now": clock, "events": self.event_count},
+            "run": {"id": self.id, "key": self.key, "title": self.title, "cwd": self.cwd, "source": self.source,
+                    "status": status, "started": self.started, "ended": self.ended, "now": clock, "events": self.event_count},
             "agents": [
                 {"id": a.id, "name": a.name, "model": a.model, "kind": a.kind, "parent": a.parent,
                  "spawned_by": a.spawned_by, "status": a.status, "color": a.color, "started": a.started,
@@ -365,6 +371,7 @@ class Run:
             ],
             "steps": [self.step_dict(self.steps[sid], clock) for sid in self.order],
             "metrics": self.metrics(),
+            "capture": capture(self),
             "log": self.log[-200:],
             "focus": self.focus_step(),
             "layouts": {
@@ -384,11 +391,31 @@ class Run:
                 "summary": s.summary, "output": _clip(s.output), "tokens": s.tokens, "seq": s.seq}
 
 
+def capture(run: Run) -> dict:
+    """How complete the record is. Both numbers are lower limits."""
+    labels = []
+    if run.damaged:
+        labels.append(f"at least {run.damaged} damaged lines")
+    if run.unconfirmed is None:
+        labels.append("completeness unknown")
+    elif run.unconfirmed:
+        labels.append(f"at least {run.unconfirmed} unconfirmed writes")
+    return {"damaged": run.damaged, "unconfirmed": run.unconfirmed, "labels": labels}
+
+
+def timed(event: dict, before: float) -> dict:
+    """The event, or a copy with the time of the event before it if it has none."""
+    return event if "ts" in event else {**event, "ts": before}
+
+
 def load(events) -> Run:
     """Build a Run from an iterable of events (first event's run id names it)."""
     run: Run | None = None
+    before = 0.0
     for ev in events:
         if run is None:
             run = Run(ev["run"])
+        ev = timed(ev, before)
+        before = parse_ts(ev["ts"])
         run.apply(ev)
     return run or Run("empty")

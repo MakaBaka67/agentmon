@@ -36,14 +36,9 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 # ---------------------------------------------------------------------- helpers
 def _find_run_file(run_id: str) -> Path | None:
-    """Look a run up by *id only* (never by filesystem path: this is reachable over HTTP)."""
-    candidate = paths.run_file(run_id)
-    if candidate.is_file():
-        return candidate
-    for info in tail.list_runs():
-        if info.id == run_id:
-            return info.path
-    return None
+    """Look a run up by its *exact key or id only* (never by filesystem path: this is reachable over HTTP)."""
+    by_key = run_id.startswith(("sessions:", "runs:", "file:"))  # never an id: the file of the key can be gone
+    return next((r.path for r in tail.find(run_id) if (r.key if by_key else r.id) == run_id), None)
 
 
 def _snapshot_of(path: Path) -> dict:
@@ -65,8 +60,8 @@ async def stream_snapshots(
 ) -> AsyncIterator[str]:
     """Yield SSE frames for a run until the client disconnects.
 
-    ``run`` is a run id, or ``None``/``"latest"`` to follow the newest run file (switching
-    when a newer one appears). ``resolve`` maps ``run`` to a file (defaults to an id lookup).
+    ``run`` is a key or run id, or ``None``/``"latest"`` to follow the newest run file (switching
+    when a newer one appears). ``resolve`` maps ``run`` to a file (defaults to ``_find_run_file``).
     """
     follow_latest = run in (None, "latest")
     lookup = resolve or (lambda r: tail.resolve(None) if follow_latest else _find_run_file(r or ""))
@@ -127,7 +122,8 @@ def create_app(run: str | None = None, token: str | None = None) -> FastAPI:
 
     @app.get("/api/runs")
     def list_runs() -> list[dict]:
-        return [{"id": r.id, "title": r.title, "mtime": r.mtime, "size": r.size} for r in tail.list_runs()]
+        return [{"key": r.key, "id": r.id, "title": r.title, "mtime": r.mtime, "size": r.size}
+                for r in tail.list_runs()]
 
     @app.get("/api/runs/{run_id}/snapshot")
     def snapshot(run_id: str) -> dict:
@@ -190,7 +186,8 @@ def create_app(run: str | None = None, token: str | None = None) -> FastAPI:
             try:
                 sink.append(item)
             except OSError as exc:
-                sink.record_failure(sink.target_file(item["run"]), item["run"], item["type"], exc)
+                target = sink.target_file(item["run"], provider=item.get("provider"))
+                sink.record_failure(target, item["run"], item["type"], exc)
                 # Not raised again: uvicorn would print the message, which can name the run or the path.
                 return JSONResponse({"error": "the events could not be confirmed as stored"}, status_code=500)
         return JSONResponse({"accepted": len(prepared)})

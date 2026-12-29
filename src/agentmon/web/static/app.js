@@ -129,7 +129,7 @@ async function refreshRuns() {
     const res = await fetch("/api/runs", { cache: "no-store" });
     if (!res.ok) return;
     const runs = await res.json();
-    const sig = JSON.stringify(runs.map((r) => [r.id, r.title]));
+    const sig = JSON.stringify(runs.map((r) => [r.key, r.title]));
     state.runs = runs;
     if (sig !== state.runsSig) { state.runsSig = sig; renderPicker(); }
   } catch (_) { /* server restarting; try again next tick */ }
@@ -137,9 +137,9 @@ async function refreshRuns() {
 
 function renderPicker() {
   const sel = $("run-picker");
-  const cur = state.snap ? state.snap.run.id : null;
-  const ids = state.runs.map((r) => r.id);
-  const opts = state.runs.map((r) => h("option", { value: r.id, text: (r.title ? r.title + " · " : "") + r.id }));
+  const cur = state.snap ? state.snap.run.key : null;
+  const ids = state.runs.map((r) => r.key);
+  const opts = state.runs.map((r) => h("option", { value: r.key, text: (r.title ? r.title + " · " : "") + r.id }));
   if (cur && !ids.includes(cur)) opts.unshift(h("option", { value: cur, text: cur }));
   sel.replaceChildren(...opts);
   if (cur) sel.value = cur;
@@ -150,8 +150,8 @@ function onSnapshot(snap) {
   const prev = state.snap;
   state.snap = snap;
   state.recvAt = performance.now();
-  state.runId = snap.run.id;
-  if (!prev || prev.run.id !== snap.run.id) { // new run: reset per-run UI state
+  state.runId = snap.run.key;
+  if (!prev || prev.run.key !== snap.run.key) { // new run: reset per-run UI state
     state.selected = null;
     state.graphSig = {};
     state.eventsSig = "";
@@ -184,9 +184,9 @@ function renderTop(snap) {
   pill.hidden = false;
   pill.className = "pill " + (["running", "done", "error"].includes(r.status) ? r.status : "");
   $("status-text").textContent = r.status.charAt(0).toUpperCase() + r.status.slice(1);
-  $("export").href = `/api/runs/${encodeURIComponent(r.id)}/events.jsonl`;
+  $("export").href = `/api/runs/${encodeURIComponent(r.key)}/events.jsonl`;
   const picker = $("run-picker");
-  if (picker.value !== r.id && [...picker.options].some((o) => o.value === r.id)) picker.value = r.id;
+  if (picker.value !== r.key && [...picker.options].some((o) => o.value === r.key)) picker.value = r.key;
   document.title = `${r.title || r.id} · Agent Monitor`;
 }
 
