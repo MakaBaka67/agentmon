@@ -179,7 +179,7 @@ function render() {
 function renderTop(snap) {
   const r = snap.run;
   $("run-title").textContent = r.title || r.id;
-  $("run-meta").textContent = ["run " + r.id, "started " + fHms(r.started), r.cwd].filter(Boolean).join(" · ");
+  $("run-meta").textContent = ["run " + r.id, "started " + fHms(r.started), r.cwd, ...((snap.capture && snap.capture.labels) || [])].filter(Boolean).join(" · ");
   const pill = $("status-pill");
   pill.hidden = false;
   pill.className = "pill " + (["running", "done", "error"].includes(r.status) ? r.status : "");

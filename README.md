@@ -150,8 +150,9 @@ read your prompts or write fake events. Scripts send `Authorization: Bearer $(ca
 file to rotate the token. The token and your runs travel unencrypted if you bind a non-loopback `--host`, so prefer
 an SSH port-forward.
 
-Runs are plain JSONL files in `~/.agentmon/runs/` (set `AGENTMON_HOME` to move them). Copy one
-anywhere and open it with `agentmon tui --run path/to/file.jsonl`.
+Runs are plain JSONL files in `~/.agentmon/sessions/` (set `AGENTMON_HOME` to move them, on a local disk). Files from
+older versions stay in `~/.agentmon/runs/` and still open. Copy one anywhere and open it with
+`agentmon tui --run path/to/file.jsonl`.
 
 ## Security
 

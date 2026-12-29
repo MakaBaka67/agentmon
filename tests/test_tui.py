@@ -8,7 +8,7 @@ pytest.importorskip("textual")
 
 from rich.cells import cell_len  # noqa: E402
 
-from agentmon import demo, fmt, store  # noqa: E402
+from agentmon import demo, fmt, paths, store  # noqa: E402
 from agentmon.tui import render as R  # noqa: E402
 from agentmon.tui.app import AgentmonApp  # noqa: E402
 
@@ -193,6 +193,15 @@ def test_side_panes(mid):
     assert R.status_text(None, 80).plain.strip().startswith("agentmon")
 
 
+def test_capture_warning_is_visible_on_a_narrow_terminal():
+    snap = _snap(None)
+    snap["run"]["id"], snap["run"]["title"] = "0f8b6c1e-5d2a-4c7e-9b3f-1a2b3c4d5e6f", "a very long run title " * 5
+    labels = ["at least 12 damaged lines", "at least 3 unconfirmed writes"]
+    snap["capture"] = {"labels": labels}
+    for width in (80, 120):
+        assert all(text in R.status_text(snap, width).plain[:width] for text in labels)
+
+
 def test_empty_snapshot_renders():
     snap = store.load([]).snapshot()
     for view in ("swim", "dag", "seq"):
@@ -322,3 +331,39 @@ async def test_app_picker_enter_switches_run(isolated_home):
         await pilot.press("r", "down", "enter")  # the list is newest first, so this picks alpha
         await pilot.pause()
         assert app.snap["run"]["id"] == "alpha" and not app.follow_latest
+
+
+async def test_app_shows_a_file_with_only_damaged_lines(isolated_home):
+    path = paths.runs_dir() / "broken.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"not json\n")
+    app = AgentmonApp()
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        assert app.snap is not None and app.snap["capture"]["damaged"] == 1
+        assert "at least 1 damaged lines" in str(app.query_one("#statusbar").render())
+        for key in ("2", "3", "1", "j", "k", "f"):
+            await pilot.press(key)
+
+
+@pytest.mark.parametrize("folder", [paths.runs_dir, paths.legacy_dir])
+async def test_app_empty_file_is_no_run(isolated_home, folder):
+    folder().mkdir(parents=True)
+    (folder() / "new.jsonl").touch()
+    app = AgentmonApp()
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        assert app.snap is None
+
+
+async def test_app_draws_a_change_found_together_with_a_file_scan(isolated_home):
+    demo.run(instant=True, echo=lambda *_: None)
+    app = AgentmonApp()
+    async with app.run_test(size=(180, 60)) as pilot:
+        await pilot.pause()
+        assert app.snap["run"]["status"] == "done"
+        with open(app.watcher.path, "ab") as fh:
+            fh.write(b"not json\n")
+        app._scan_at = 0.0  # the scan is due in the same tick as the change
+        app._tick()
+        assert app.snap["capture"]["damaged"] == 1

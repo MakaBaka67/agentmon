@@ -1,8 +1,12 @@
 # agentmon event format (v1)
 
 agentmon watches **runs**. A run is an append-only stream of JSON events, one per line,
-stored at `~/.agentmon/runs/<run-id>.jsonl` (override the folder with `AGENTMON_HOME`).
-Both UIs tail these files, so anything that can append a line of JSON can feed the monitor.
+stored in `~/.agentmon/sessions/` (override the folder with `AGENTMON_HOME`, on a local disk). The file name ends in
+a hash of provider and run id; `agentmon runs` shows it. **Only agentmon writes there**. A program that writes files
+itself uses `~/.agentmon/runs/<run-id>.jsonl`, which agentmon only reads. Do not mix both ways for one run.
+Lines can be blank, so skip those when you read a file. When the hooks, `agentmon emit`, `POST /api/events` or `llm.watch` cannot
+confirm a write, they try to note it in `~/.agentmon/hook-errors.log`. That is best effort: the note can be lost too.
+A failure without a known run appears only in that log.
 
 There are three ways to send events:
 
@@ -20,13 +24,21 @@ There are three ways to send events:
 | `ts` | no (defaults to now) | ISO-8601 string (`2026-11-03T01:14:10.123Z`) or epoch seconds |
 | `run` | **yes** | Run id. Also names the file. |
 | `type` | **yes** | One of the types below |
+| `provider` | no | Which tool produced the event, for example `codex`. In the session files that agentmon writes, runs with the same id but different providers are separate. A file you write in `runs/` is not split by provider. |
 
 Unknown extra fields are kept in the file and ignored by the reducer, so you can add your own.
+
+Events are shown in the order of their `ts`, not of their arrival. An event that agentmon writes may be at most 1 MB.
+Known fields have a checked type. A plain number in a text field becomes text, except in `run` and `status`, which
+refuse it; a list or object in a text field is refused. `input` and `output` take any value, and `v` is not checked.
+Counts are whole numbers from 0 to 2^53, `cost` is 0 or more, and `ts` lies between the years 1970 and 9999.
 
 Numbers must be finite: `NaN`, `Infinity` and `-Infinity` (which some JSON encoders emit) are rejected, as is a
 boolean `ts`. `agentmon emit` also refuses a `ts` that no date can hold, such as one in milliseconds.
 `POST /api/events` answers `400` with `{"error": …, "code": …}`, where `code` is one of
-`not_object`, `unknown_type`, `bad_run`, `missing_field`, `bad_ts`, `bad_status`, `bad_deps`, `non_finite`.
+`not_object`, `unknown_type`, `bad_run`, `missing_field`, `bad_ts`, `bad_status`, `bad_deps`, `bad_field`, `too_large`,
+`non_finite`. A batch refused with `400` stores nothing. After a `500`, earlier events of the batch may already be
+stored.
 The reply never echoes what you sent. New run files are created owner-only (`0600`, in a `0700` folder) on POSIX.
 
 ## Event types

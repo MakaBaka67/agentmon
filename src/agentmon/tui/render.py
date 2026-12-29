@@ -707,6 +707,8 @@ def status_text(snap: dict | None, width: int, now: float | None = None) -> Text
         left.append(" no run selected ", Style(color=MUTED))
         return left
     run, m = snap["run"], snap["metrics"]
+    for text in (snap.get("capture") or {}).get("labels", []):  # first, so nothing long pushes them off screen
+        left.append(f" {text} ", Style(color=AMBER))
     left.append(f" {run['title'] or run['id']} ", Style(color=WHITE, bold=True))
     left.append(f"run #{run['id']} ", Style(color=MUTED))
     label, color = _STATUS_BADGE.get(run["status"], (run["status"].upper(), MUTED))

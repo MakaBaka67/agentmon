@@ -4,9 +4,9 @@
  producers                     storage                         consumers
  ─────────                     ───────                         ─────────
  Claude Code hooks ─┐
- agentmon emit ─────┼──► ~/.agentmon/runs/<run>.jsonl ──► RunWatcher ──► Run (reducer) ──► snapshot()
- POST /api/events ──┘        (append-only JSONL)          (tail.py)      (store.py)          │
- your agent ────────┘                                                                         ├─► web UI  (FastAPI + SSE + SVG)
+ agentmon emit ─────┼──► ~/.agentmon/sessions/*.jsonl ─┬► RunWatcher ──► Run (reducer) ──► snapshot()
+ POST /api/events ──┘        (append-only JSONL)       │  (tail.py)      (store.py)          │
+ your agent ───────► ~/.agentmon/runs/*.jsonl ─────────┘                                      ├─► web UI  (FastAPI + SSE + SVG)
                                                                                               └─► TUI     (Textual + box drawing)
 ```
 
@@ -34,8 +34,8 @@
 | Module | Role |
 |---|---|
 | `events.py` | Schema v1: types, required fields, `make()`, `validate()`, `parse_line()` |
-| `sink.py` | Locked append of one event line to a run file |
-| `tail.py` | `RunWatcher` (incremental tail that handles partial lines and truncation), `list_runs`, `resolve` |
+| `sink.py` | Appends one event in a single system call, without a lock, and counts writes that were not confirmed |
+| `tail.py` | `RunWatcher` (follows a file, applies events by time, rebuilds when one arrives late), `list_runs`, `find`, `resolve` |
 | `store.py` | `Run` reducer, metrics, focus step, `snapshot()` |
 | `layout.py` | Swimlanes, DAG plus critical path, sequence, timeline |
 | `hooks/claude_code.py` | Hook payload → events, transcript token usage, `install`/`uninstall` for any JSON-settings CLI (`Target`); also serves Codex and Qwen Code, which send the same payloads |

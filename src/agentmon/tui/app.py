@@ -282,8 +282,7 @@ class AgentmonApp(App[None]):
         changed = self.watcher.poll() if self.watcher else False
         if self.follow_latest and now - self._scan_at >= SNAPSHOT_SECONDS:
             self._scan_at = now
-            self._scan_for_new_run()
-            return
+            self._scan_for_new_run()  # no return: a change that poll() reported is drawn only now
         running = self.snap is not None and self.snap["run"]["status"] == "running"
         if self.watcher and (changed or self.snap is None or (running and now - self._snap_at >= SNAPSHOT_SECONDS)):
             self._rebuild()
@@ -293,10 +292,12 @@ class AgentmonApp(App[None]):
     # ------------------------------------------------------------------ state -> widgets
     def _rebuild(self, force_scroll: bool = False) -> None:
         self._snap_at = self._clock_at = time.monotonic()
-        if self.watcher is None or self.watcher.run.event_count == 0:
+        run = self.watcher.run if self.watcher else None
+        # "completeness unknown" alone does not count: a new empty file outside sessions has it.
+        if run is None or not (run.event_count or run.damaged or run.unconfirmed):
             self.snap = None
         else:
-            self.snap = self.watcher.run.snapshot()
+            self.snap = run.snapshot()
         before = self.selected
         if self.snap is not None:
             ids = {s["id"] for s in self.snap["steps"]}
