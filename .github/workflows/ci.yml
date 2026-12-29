@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install . pytest
-      - run: pytest -q tests/test_core.py tests/test_claude_code.py tests/test_cli.py
+      - run: pytest -q tests/test_core.py tests/test_claude_code.py tests/test_cli.py tests/test_writing.py
       - run: |
           agentmon demo --instant
           agentmon web && exit 1 || test $? -eq 2

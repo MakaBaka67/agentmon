@@ -14,16 +14,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import sys
 import time
-import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .. import events, paths, sink
+from .. import events, sink
 
 MAIN = "main"
 
@@ -237,29 +235,46 @@ def translate(payload: dict, now: float | None = None, *, label: str = "claude-c
     return out
 
 
+def _run_id(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _report(run: Any, etype: Any, exc: Exception, delays: Iterator[float]) -> None:
+    try:
+        run = _run_id(run)
+        sink.record_failure(sink.target_file(run) if run else None, run, etype, exc, delays)
+    except Exception:  # noqa: BLE001 – no home folder to name the file in
+        pass
+
+
 def run_hook(translate_fn: Callable[[dict], list[dict]], stream=None, json_stdout: bool = False) -> int:
     """Read one hook payload, append its events, return 0. Never raises.
 
     stdout stays empty, except ``{}`` for CLIs that insist on JSON from every hook.
     """
+    run, delays = None, sink.retry_delays()  # one wait for the whole hook, however many events are blocked
     try:
         if not os.environ.get("AGENTMON_DISABLE"):
-            raw = (stream or sys.stdin).read()
+            source = stream or sys.stdin
+            raw = getattr(source, "buffer", source).read()  # bytes: the agent sends UTF-8 whatever the code page is
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
             payload = json.loads(raw) if raw.strip() else {}
+            run = payload.get("session_id")
             for event in translate_fn(payload):
-                sink.append(event)
-    except Exception:  # noqa: BLE001 – a monitor must never break the agent
-        try:
-            log = paths.home() / "hook-errors.log"
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(f"--- {events.now_iso()}\n{traceback.format_exc()}\n")
-        except OSError:
-            pass
+                try:
+                    sink.append(event, delays=delays)
+                except Exception as exc:  # noqa: BLE001 – the other events are still written
+                    known = event if isinstance(event, dict) else {}
+                    _report(_run_id(known.get("run")) or run, known.get("type"), exc, delays)
+    except Exception as exc:  # noqa: BLE001 – a monitor must never break the agent
+        _report(run, None, exc, delays)
     if json_stdout:
         try:
-            sys.stdout.write("{}")
-            sys.stdout.flush()
+            # bytes if possible: a text stream may add a byte order mark or use UTF-16
+            out, answer = (sys.stdout.buffer, b"{}") if hasattr(sys.stdout, "buffer") else (sys.stdout, "{}")
+            out.write(answer)
+            out.flush()
         except Exception:  # noqa: BLE001 – closed pipe, no stdout...
             try:  # keep the interpreter's exit flush from failing too
                 sys.stdout = open(os.devnull, "w")  # noqa: SIM115
@@ -356,6 +371,8 @@ def settings_path(scope: str, project_dir: Path | None = None, target: Target = 
 
 
 def hook_command(agent: str = "claude") -> str:
+    import shlex  # only the installer needs it; a hook must start quickly
+
     suffix = "" if agent == "claude" else f" --agent {agent}"
     # -P (3.11+) / -I (3.10) keep the working directory, i.e. the project being edited, off sys.path:
     # otherwise an `agentmon/` folder inside a cloned repo would run instead of this package.

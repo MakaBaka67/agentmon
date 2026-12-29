@@ -201,7 +201,7 @@ def test_async_clients_are_passed_through_unmonitored():
 def test_watch_reuses_an_existing_run_and_logs_no_credentials():
     llm.watch(make_client(lambda **kw: response()), run="shared", agent="a")
     llm.watch(make_client(lambda **kw: response()), run="shared", agent="b")
-    lines = [json.loads(x) for x in paths.run_file("shared").read_text().splitlines()]
+    lines = [json.loads(x) for x in paths.run_file("shared").read_text().splitlines() if x]
     assert [e["type"] for e in lines] == ["run_start", "agent_start", "agent_start"]
     assert "sk-secret" not in paths.run_file("shared").read_text()
 

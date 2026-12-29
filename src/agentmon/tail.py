@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 from . import paths
@@ -39,7 +40,7 @@ class RunWatcher:
             return False
         with open(self.path, "rb") as fh:
             fh.seek(self._offset)
-            chunk = fh.read()
+            chunk = fh.read(st.st_size - self._offset)  # no further, or the next poll takes the newer mtime for a rewrite
         self._offset += len(chunk)
         data = self._partial + chunk
         lines = data.split(b"\n")
@@ -70,10 +71,7 @@ class RunInfo:
 def _peek_title(path: Path) -> tuple[str | None, str | None]:
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            for _ in range(20):
-                line = fh.readline()
-                if not line:
-                    break
+            for line in islice((line for line in fh if line.strip()), 20):
                 try:
                     ev = json.loads(line)
                 except ValueError:

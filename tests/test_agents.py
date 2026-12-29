@@ -22,7 +22,7 @@ def send(agent, run_id, *payloads):
 
 
 def first_event(run_id):
-    return json.loads(paths.run_file(run_id).read_text().splitlines()[0])
+    return json.loads(next(x for x in paths.run_file(run_id).read_text().splitlines() if x))
 
 
 # --------------------------------------------------------------------------- Codex / Qwen

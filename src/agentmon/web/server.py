@@ -181,11 +181,12 @@ def create_app(run: str | None = None, token: str | None = None) -> FastAPI:
                 item.setdefault("v", events.SCHEMA_VERSION)
                 item.setdefault("ts", events.now_iso())
             try:
-                prepared.append(events.validate(item))
+                sink.encode(item)
             except events.EventError as exc:
                 reason = events.REASONS.get(exc.code, "invalid event")
                 return JSONResponse({"error": f"event {i}: {reason}", "code": exc.code}, status_code=400)
-        for item in prepared:  # validate everything first so a bad batch writes nothing
+            prepared.append(item)
+        for item in prepared:  # check everything first so a bad batch writes nothing
             sink.append(item)
         return JSONResponse({"accepted": len(prepared)})
 

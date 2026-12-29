@@ -106,7 +106,9 @@ def cmd_emit(args) -> int:
 
     if args.type == "-":
         bad = 0
-        for line in sys.stdin:
+        for line in getattr(sys.stdin, "buffer", sys.stdin):
+            if isinstance(line, bytes):  # UTF-8 whatever the code page is
+                line = line.decode("utf-8", errors="replace")
             if not line.strip():
                 continue
             try:

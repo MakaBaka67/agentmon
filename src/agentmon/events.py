@@ -61,6 +61,7 @@ REASONS = {
     "bad_status": "status is not valid for this event type",
     "bad_deps": "deps must be a list of step ids",
     "non_finite": "NaN and Infinity are not valid JSON numbers",
+    "too_large": "an event may be at most 1 MB",
 }
 
 

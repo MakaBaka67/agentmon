@@ -82,7 +82,7 @@ def test_post_error_does_not_echo_the_senders_input(client):
 
 def test_every_error_code_the_schema_raises_has_a_public_reason():
     for code in ("not_object", "unknown_type", "bad_run", "missing_field", "bad_ts", "bad_status", "bad_deps",
-                 "non_finite"):
+                 "non_finite", "too_large"):
         assert code in events.REASONS
     samples = [[], {"type": "x", "run": "r"}, {"type": "note", "run": ""}, {"type": "step_end", "run": "r"},
                {"type": "note", "run": "r", "text": "t", "ts": "?"}, {"type": "step_end", "run": "r", "step": "s", "status": "?"},
@@ -93,7 +93,7 @@ def test_every_error_code_the_schema_raises_has_a_public_reason():
             events.validate(sample)
         seen.add(err.value.code)
         assert err.value.code in events.REASONS
-    assert seen == set(events.REASONS) - {"non_finite"}
+    assert seen == set(events.REASONS) - {"non_finite", "too_large"}  # these two come from reading and encoding
 
 
 # --------------------------------------------------------------------------- permissions

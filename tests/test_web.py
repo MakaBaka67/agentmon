@@ -108,7 +108,7 @@ def test_events_download(client):
     res = client.get(f"/api/runs/{run_id}/events.jsonl")
     assert res.status_code == 200
     assert "attachment" in res.headers["content-disposition"]
-    lines = [json.loads(x) for x in res.text.splitlines()]
+    lines = [json.loads(x) for x in res.text.splitlines() if x]
     assert lines[0]["type"] == "run_start"
     assert client.get("/api/runs/nope/events.jsonl").status_code == 404
 
