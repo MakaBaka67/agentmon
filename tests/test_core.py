@@ -107,6 +107,29 @@ def test_clock_freezes_when_run_ends():
     assert run.metrics()["elapsed"] == pytest.approx(30)
 
 
+@pytest.mark.parametrize("start", [{"ts": 0}, {}])
+def test_run_starting_at_zero_keeps_its_timeline_origin(start):
+    snap = store.load([
+        {"type": "run_start", "run": "r1", **start},
+        ev("run_end", ts=30),
+    ]).snapshot()
+    timeline = snap["layouts"]["timeline"]
+    assert (snap["metrics"]["elapsed"], timeline["t0"], timeline["t1"]) == (30, 0, 30)
+
+
+def test_clock_at_zero_is_distinct_from_an_empty_run(monkeypatch):
+    now = store.STALE_AFTER + 1
+    monkeypatch.setattr(time, "time", lambda: now)
+    run = store.load([ev("run_start", ts=0)])
+    assert run.stale and run.clock() == 0
+    assert run.metrics()["elapsed"] == 0
+
+    empty = store.load([])
+    assert not empty.stale and empty.clock() == now
+    assert empty.metrics()["elapsed"] == 0
+    assert layout.timeline(empty)["t0"] == now
+
+
 def test_snapshot_is_json_serialisable():
     run = store.load(demo.build("d", until=55))
     snap = run.snapshot()

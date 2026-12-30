@@ -252,13 +252,13 @@ class Run:
         if self.ended is not None and self.status != "running":
             return self.ended
         now = time.time()
-        if self.last_ts and now - self.last_ts > STALE_AFTER:
+        if self.started is not None and now - self.last_ts > STALE_AFTER:
             return self.last_ts
-        return max(now, self.last_ts or now)
+        return max(now, self.last_ts)
 
     @property
     def stale(self) -> bool:
-        return self.status == "running" and bool(self.last_ts) and time.time() - self.last_ts > STALE_AFTER
+        return self.status == "running" and self.started is not None and time.time() - self.last_ts > STALE_AFTER
 
     def agent(self, agent_id: str, ts: float | None = None) -> Agent:
         found = self._agents.get(agent_id)
@@ -594,7 +594,7 @@ class Run:
             "cache_hit": (tokens["cache_read"] / total_in) if total_in else None,
             "cost": sum(costs) if costs else None,
             "errors": self.errors,
-            "elapsed": (clock - self.started) if self.started else 0.0,
+            "elapsed": (clock - self.started) if self.started is not None else 0.0,
             "agents_total": len(self.agents),
             "agents_running": sum(1 for a in self.agents.values() if a.status == "running"),
         }

@@ -132,7 +132,7 @@ def sequence(run: "Run") -> dict:
 
 def timeline(run: "Run") -> dict:
     clock = run.clock()
-    t0 = run.started or clock
+    t0 = run.started if run.started is not None else clock
     out = []
     for aid in lanes(run):
         bars = []
