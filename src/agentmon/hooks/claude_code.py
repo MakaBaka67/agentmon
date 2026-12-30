@@ -11,9 +11,11 @@ don't pin down (the tool result, the failure text) are read defensively.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -42,6 +44,7 @@ HOOK_EVENTS: dict[str, bool] = {
 TOOL_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure"})
 MARKER = "agentmon hook"
 INPUT_LIMIT = 4000
+META_LIMIT = 64 * 1024
 
 
 # --------------------------------------------------------------------------- titles
@@ -92,9 +95,13 @@ def _summary(tool: str, response: Any) -> str | None:
         first = response.strip().splitlines()[0] if response.strip() else ""
         return _short(first, 48) or "ok"
     if isinstance(response, dict):
-        for key in ("exitCode", "exit_code", "returncode"):
-            if isinstance(response.get(key), int):
-                return f"exit {response[key]}"
+        failed, err = outcome_of(response, reported=True) == "failed", response.get("error")
+        for code in _exit_codes(response):
+            if code or not failed:
+                return f"exit {code}"
+        err = err.get("message") if isinstance(err, dict) else err
+        if failed and isinstance(err, str) and err.strip():
+            return _short(err, 48)
         if response.get("interrupted"):
             return "interrupted"
         for key in ("stdout", "output", "result", "content"):
@@ -118,6 +125,72 @@ def _clip_json(value: Any, limit: int = INPUT_LIMIT) -> Any:
     if len(text) <= limit:
         return value
     return text[: limit - 1] + "…"
+
+
+# --------------------------------------------------------------------------- calls
+def call_key(tool: str, tool_input: Any) -> str:
+    """Same for a call's start and end. Made from the complete input, before anything is shortened."""
+    text = f"{tool}\0{json.dumps(tool_input, sort_keys=True, default=str)}"
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def provider_id(payload: dict) -> str | None:
+    for name in ("tool_call_id", "tool_use_id", "call_id"):
+        try:
+            found = events._field("step", payload.get(name))  # a number becomes the text that the file will hold
+        except events.EventError:
+            continue
+        if found.strip():
+            return found
+    return None
+
+
+def own_id(key: str) -> str:
+    return f"{key[:12]}-{time.time_ns():x}-{os.getpid()}"
+
+
+def _exit_codes(response: dict) -> list[int]:
+    found = [response.get(k) for k in ("exitCode", "exit_code", "returncode")]
+    return [int(c) for c in found if type(c) is int or (type(c) is float and c.is_integer())]
+
+
+def outcome_of(response: Any, reported: bool) -> str:
+    """``failed``, ``success`` or ``unknown``. ``reported``: a failed call would have come as its own event."""
+    if isinstance(response, dict):  # evidence of a failure comes first
+        if any(response.get(k) is True for k in ("is_error", "isError", "interrupted")):
+            return "failed"
+        if response.get("error") not in (None, False, "", [], {}):
+            return "failed"
+        codes = _exit_codes(response)
+        if codes:
+            return "failed" if any(codes) else "success"
+    return "success" if reported else "unknown"
+
+
+def spawn_call(payload: dict) -> str | None:
+    """Id of the call that started a subagent, from the metadata file beside its transcript. ``None`` on any problem."""
+    try:
+        own = payload.get("agent_transcript_path")
+        if own:
+            meta = Path(own).expanduser().with_suffix(".meta.json")
+        else:
+            agent = payload["agent_id"]
+            if not agent or re.search(r"[/\\:\0]", str(agent)):  # it must stay one part of a file name
+                return None
+            meta = Path(payload["transcript_path"]).expanduser().with_suffix("") / "subagents" / f"agent-{agent}.meta.json"
+        # Windows has neither flag: a link is followed there. NONBLOCK: opening a pipe would block the agent.
+        fd = os.open(meta, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as fh:
+            found = os.fstat(fd)
+            if not stat.S_ISREG(found.st_mode) or found.st_size > META_LIMIT:
+                return None
+            data = fh.read(META_LIMIT + 1)  # it can have grown
+        if len(data) > META_LIMIT:
+            return None
+        call = json.loads(data)["toolUseId"]
+        return call if isinstance(call, str) and call else None
+    except Exception:  # noqa: BLE001 – undocumented file: the parent is then unknown
+        return None
 
 
 # --------------------------------------------------------------------------- usage
@@ -182,42 +255,51 @@ def translate(payload: dict, now: float | None = None, *, label: str = "claude-c
     def ev(etype: str, **fields: Any) -> None:
         out.append(events.make(etype, run, ts=ts, provider=label, **fields))
 
+    def spawned_by() -> str | None:
+        return None if label == "codex" else spawn_call(payload)  # the file is one of Claude Code
+
     if name == "SessionStart":
         cwd = payload.get("cwd")
         title = payload.get("session_title") or (Path(cwd).name if cwd else None)
-        ev("run_start", title=title, cwd=cwd, source=f"{label}:{payload.get('source', 'startup')}")
-        ev("agent_start", agent=MAIN, name=agent_name, model=payload.get("model"))
+        resume = True if payload.get("source") == "resume" else None
+        ev("run_start", title=title, cwd=cwd, source=f"{label}:{payload.get('source', 'startup')}", resume=resume)
+        ev("agent_start", agent=MAIN, name=agent_name, model=payload.get("model"), resume=resume)
     elif name == "UserPromptSubmit":
         prompt = payload.get("prompt") or ""
         sid = f"prompt-{payload.get('prompt_id') or int(ts * 1000)}"
         ev("message", agent="user", to=MAIN, text=_short(prompt, 200) or "(prompt)")
-        ev("step_start", step=sid, agent=MAIN, title=f"Prompt · {_short(prompt, 28)}", input=_clip_json(prompt))
+        ev("step_start", step=sid, agent=MAIN, title=f"Prompt · {_short(prompt, 28)}", input=_clip_json(prompt),
+           key=call_key("", prompt))
         ev("step_end", step=sid, status="done", summary="received")
     elif name in TOOL_EVENTS:
         tool = payload.get("tool_name") or "tool"
-        sid = payload.get("tool_use_id") or f"{tool}-{int(ts * 1000)}"
+        tool_input = payload.get("tool_input")
+        key = call_key(tool, tool_input)
+        sid = provider_id(payload) or own_id(key)
         if name == "PreToolUse":
-            ev("step_start", step=sid, agent=agent, tool=tool, title=step_title(tool, payload.get("tool_input")),
-               input=_clip_json(payload.get("tool_input")))
+            ev("step_start", step=sid, agent=agent, tool=tool, title=step_title(tool, tool_input),
+               input=_clip_json(tool_input), key=key)
         elif name == "PostToolUse":
             response = payload.get("tool_response", payload.get("tool_result"))
-            ev("step_end", step=sid, agent=agent, tool=tool, status="done", summary=_summary(tool, response),
+            outcome = outcome_of(response, reported=label != "codex")  # Codex only says that the call ended
+            ev("step_end", step=sid, agent=agent, tool=tool, status="error" if outcome == "failed" else "done",
+               outcome=outcome, summary=_summary(tool, response),
                output=_clip_json(response) if response is not None else None)
         else:
             err = payload.get("error") or payload.get("error_message") or payload.get("message")
-            ev("step_end", step=sid, agent=agent, tool=tool, status="error",
+            ev("step_end", step=sid, agent=agent, tool=tool, status="error", outcome="failed",
                summary=_short(err, 48) if err else ("interrupted" if payload.get("is_interrupt") else "failed"),
                output=_clip_json(err) if err else None)
     elif name == "SubagentStart":
         kind = payload.get("agent_type") or "subagent"
         if payload.get("agent_id"):
-            ev("agent_start", agent=payload["agent_id"], name=kind, kind=kind, parent=MAIN)
+            ev("agent_start", agent=payload["agent_id"], name=kind, kind=kind, spawned_by=spawned_by())
     elif name == "SubagentStop":
         if payload.get("agent_id"):
             usage = transcript_usage(payload.get("agent_transcript_path"))
             if usage:
                 ev("usage", agent=payload["agent_id"], **usage)
-            ev("agent_end", agent=payload["agent_id"], status="done",
+            ev("agent_end", agent=payload["agent_id"], status="done", spawned_by=spawned_by(),
                summary=_short(payload.get("last_assistant_message"), 60) or None)
     elif name == "Stop":
         usage = transcript_usage(payload.get("transcript_path"))
@@ -231,6 +313,7 @@ def translate(payload: dict, now: float | None = None, *, label: str = "claude-c
     elif name == "PreCompact":
         ev("note", agent=agent, text=f"compacting context ({payload.get('trigger', 'auto')})")
     elif name == "SessionEnd":
+        ev("agent_end", agent=MAIN, status="done")
         ev("run_end", status="done")
     return out
 

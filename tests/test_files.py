@@ -96,7 +96,8 @@ def test_a_file_in_the_old_folder_says_completeness_unknown():
     for path in (new, old):
         watcher = RunWatcher(path)
         watcher.poll()
-        captures.append(watcher.run.snapshot()["capture"])
+        capture = watcher.run.snapshot()["capture"]
+        captures.append({key: capture[key] for key in ("damaged", "unconfirmed", "labels")})
     assert captures == [{"damaged": 0, "unconfirmed": 0, "labels": []},
                         {"damaged": 0, "unconfirmed": None, "labels": ["completeness unknown"]}]
 
@@ -216,7 +217,7 @@ def test_hook_events_name_their_provider(agent):
 
 @pytest.mark.parametrize("agent", LABELS)
 def test_a_failed_hook_is_counted_for_the_file_of_its_provider(agent, monkeypatch):
-    payload = json.dumps({"hook_event_name": "SessionEnd", "session_id": "s"})
+    payload = json.dumps({"hook_event_name": "Notification", "session_id": "s"})
     path = paths.run_file("s", LABELS[agent])
 
     def full(*_args, **_kw):

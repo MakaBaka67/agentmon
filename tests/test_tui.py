@@ -367,3 +367,10 @@ async def test_app_draws_a_change_found_together_with_a_file_scan(isolated_home)
         app._scan_at = 0.0  # the scan is due in the same tick as the change
         app._tick()
         assert app.snap["capture"]["damaged"] == 1
+
+
+def test_the_log_shows_the_end_of_a_step_with_an_unknown_result():
+    evs = [{"type": "step_start", "run": "r", "ts": 1, "step": "a", "agent": "main", "title": "ls"},
+           {"type": "step_end", "run": "r", "ts": 2, "step": "a", "outcome": "unknown"}]
+    first = R.events_text(store.load(evs).snapshot(), 60).plain.splitlines()[0]
+    assert first.split()[-2:] == ["result", "ls"]

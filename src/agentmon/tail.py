@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import paths, sink
 from .events import parse_line, parse_ts
-from .store import Run, timed
+from .store import Run, is_resume, timed
 
 TITLE_LINES = 20  # a title is only looked for in so many lines that are not blank
 # shortcut: a run whose first valid event comes later than this is listed by its file name. Keep the ids that were
@@ -21,13 +21,11 @@ BLOCK = 1 << 20
 
 
 def sort_key(event: dict, pos: int) -> tuple[float, int, int]:
-    """Order of events: by time, then run starts, everything else, ends, and starts with ``resume``, then by position."""
-    kind, resumed = event["type"], event.get("resume") is True
-    if kind in ("run_start", "agent_start") and resumed:
-        rank = 4
-    elif kind == "run_start":
-        rank = 0
-    else:  # also agent_start, until 1.6.3: a parent is still found through the call that stands before it in the file
+    """Order of events: by time, then starts of runs and agents, everything else, ends, and starts with ``resume``, then by position."""
+    kind = event["type"]
+    if kind in ("run_start", "agent_start"):
+        rank = 4 if is_resume(event) else 0
+    else:
         rank = {"agent_end": 2, "run_end": 3}.get(kind, 1)
     return parse_ts(event["ts"]) if "ts" in event else 0.0, rank, pos
 

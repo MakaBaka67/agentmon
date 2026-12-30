@@ -263,9 +263,10 @@ def test_order_within_one_moment():
 
 def test_a_subagent_started_in_the_same_moment_as_its_call_is_linked(tmp_path):
     call = {"type": "step_start", "run": "r", "agent": "main", "step": "t", "tool": "Task", "ts": 5}
-    start = {"type": "agent_start", "run": "r", "agent": "sub", "parent": "main", "ts": 5}
-    watcher = _read(tmp_path / "r.jsonl", json.dumps(call), json.dumps(start))
-    assert watcher.run.agents["sub"].spawned_by == "t"
+    start = {"type": "agent_start", "run": "r", "agent": "sub", "spawned_by": "t", "ts": 5}
+    for order in ([call, start], [start, call]):
+        sub = _read(tmp_path / "r.jsonl", *map(json.dumps, order)).run.agents["sub"]
+        assert (sub.spawned_by, sub.parent) == ("t", "main")
 
 
 def test_one_poll_rebuilds_at_most_once(tmp_path, monkeypatch):
@@ -287,9 +288,9 @@ def test_a_failing_event_leaves_no_trace(tmp_path, monkeypatch):
     real = Run._on_note
 
     def failing(run, event, ts):
-        real(run, event, ts)
-        if event["text"] == "bad":
-            run.errors += 1
+        bad = event["text"] == "bad"
+        real(run, {**event, "level": "error"} if bad else event, ts)
+        if bad:
             raise RuntimeError("invented")
 
     monkeypatch.setattr(Run, "_on_note", failing)
@@ -321,14 +322,16 @@ def test_a_new_unconfirmed_write_alone_is_a_change(tmp_path, monkeypatch):
     path = sink.append({**NOTE, "text": "x"})
     watcher = RunWatcher(path)
     assert watcher.poll() is True and watcher.poll() is False
-    assert watcher.run.snapshot()["capture"] == {"damaged": 0, "unconfirmed": 0, "labels": []}
+    capture = {k: watcher.run.snapshot()["capture"][k] for k in ("damaged", "unconfirmed", "labels")}
+    assert capture == {"damaged": 0, "unconfirmed": 0, "labels": []}
     reads, real = [], sink.failures
     monkeypatch.setattr(sink, "failures", lambda p: reads.append(p) or real(p))
     sink.record_failure(path, "r", "note", OSError(28, "invented"))
     assert watcher.poll() is True
     assert watcher.poll() is False
     assert reads == [path]  # not read again while the log is unchanged
-    assert watcher.run.snapshot()["capture"] == {
+    capture = {k: watcher.run.snapshot()["capture"][k] for k in ("damaged", "unconfirmed", "labels")}
+    assert capture == {
         "damaged": 0, "unconfirmed": 1, "labels": ["at least 1 unconfirmed writes"]}
 
 
@@ -339,7 +342,8 @@ def test_unreadable_log_says_completeness_unknown(tmp_path):
     for file in (path, foreign):
         watcher = RunWatcher(file)
         watcher.poll()
-        assert watcher.run.snapshot()["capture"] == {
+        capture = {k: watcher.run.snapshot()["capture"][k] for k in ("damaged", "unconfirmed", "labels")}
+        assert capture == {
             "damaged": 0, "unconfirmed": None, "labels": ["completeness unknown"]}
 
 

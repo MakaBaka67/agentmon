@@ -87,7 +87,7 @@ def test_gemini_session():
     bad = [s for s in run.steps.values() if s.tool == "read_file"]
     assert bad[0].status == "error" and bad[0].title == "read_file · b.py"
     assert run.messages[-1].dst == "user" and run.status == "done"
-    assert not (paths.home() / "state" / "gm.json").exists()  # SessionEnd cleans up the pairing state
+    assert not (paths.home() / "state" / "gm.json").exists()  # Gemini keeps no state
 
 
 def test_identical_calls_stay_separate_steps():
@@ -127,14 +127,8 @@ def test_kimi_session_with_subagent():
     by_title = {s.title: s for s in run.steps.values() if s.tool == "Shell"}
     assert by_title["Shell · pytest"].status == "done" and by_title["Shell · pytest"].summary == "5 passed"
     assert by_title["Shell · false"].status == "error"
-    assert run.agents["explorer"].parent == "main"
+    assert run.agents["explorer"].parent is None
     assert run.errors >= 2 and run.status == "done"
-
-
-def test_pairing_closes_oldest_first():
-    a, b = pairing.begin("r", "T", {"x": 1}), pairing.begin("r", "T", {"x": 1})
-    assert a != b
-    assert pairing.end("r", "T", {"x": 1}) == a and pairing.end("r", "T", {"x": 1}) == b
 
 
 # --------------------------------------------------------------------------- stdout contract
@@ -332,41 +326,12 @@ def test_codex_session_end_timeout_is_within_codexs_limit(isolated_home):
     assert hooks["PreToolUse"][0]["hooks"][0]["timeout"] == 10
 
 
-def test_pairing_trouble_does_not_cost_the_event(monkeypatch):
-    def broken(*a, **k):
-        raise OSError("state dir is read-only")
-
-    monkeypatch.setattr(pairing, "_save", broken)
-    run = send("gemini", "ro", {"hook_event_name": "SessionStart"},
-               {"hook_event_name": "BeforeTool", "tool_name": "glob", "tool_input": {"pattern": "*"}},
-               {"hook_event_name": "AfterTool", "tool_name": "glob", "tool_input": {"pattern": "*"},
-                "tool_response": {"returnDisplay": "1 file"}})
-    assert [s.status for s in run.steps.values()] == ["done"]  # start and end meet on the deterministic fallback id
-    assert (paths.home() / "hook-errors.log").read_bytes() == b""  # reading the run creates it
-
-
 def test_codex_usage_survives_a_broken_state_file(monkeypatch):
     monkeypatch.setattr(pairing, "_save", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
     run = send("codex", "cxro", {"hook_event_name": "SessionStart"},
                {"hook_event_name": "PostModelRequest", "token_usage": {"input_tokens": 5}},
                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": "ls"}})
     assert "t" in run.steps  # the tool event after the failed usage update is still recorded
-
-
-def test_pairing_survives_parallel_hook_processes(isolated_home):
-    """Gemini/Kimi/Codex hooks overlap; 5 processes x 12 begin() calls must lose nothing and reuse no id."""
-    import os
-    import subprocess
-    from pathlib import Path
-
-    code = ("from agentmon.hooks import pairing\n"
-            "for _ in range(12): pairing.begin('race', 'T', {'x': 1})\n")
-    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
-    procs = [subprocess.Popen([sys.executable, "-c", code], env=env, stderr=subprocess.PIPE) for _ in range(5)]
-    assert [p.wait(timeout=60) for p in procs] == [0] * 5, [p.stderr.read() for p in procs]
-    state = pairing._load("race")
-    ids = [i for queue in state["open"].values() for i in queue]
-    assert len(ids) == 60 and len(set(ids)) == 60 and state["seq"] == 60
 
 
 # --------------------------------------------------------------------------- second-review regressions
@@ -439,26 +404,6 @@ def test_codex_usage_hook_is_synchronous(isolated_home):
     hooks = json.loads((isolated_home / "home" / ".codex" / "hooks.json").read_text())["hooks"]
     assert "async" not in hooks["PostModelRequest"][0]["hooks"][0]
     assert hooks["PreToolUse"][0]["hooks"][0]["async"] is True
-
-
-def test_stale_pairing_lock_is_cleared_and_leaves_no_files(isolated_home):
-    import os
-    import time
-
-    pairing.begin("lk", "T", {})
-    lock = paths.home() / "state" / "lk.lock"
-    lock.write_text("")
-    old = time.time() - 60
-    os.utime(lock, (old, old))  # a hook killed mid-update left this behind
-    started = time.monotonic()
-    pairing.begin("lk", "T", {})
-    assert time.monotonic() - started < 1.5 and not lock.exists()
-    assert sorted(p.name for p in (paths.home() / "state").iterdir()) == ["lk.json"]
-
-
-def test_pairing_fallback_id_is_stable_and_distinct_per_call_shape():
-    assert pairing.fallback_id("T", {"a": 1}) == pairing.fallback_id("T", {"a": 1})
-    assert pairing.fallback_id("T", {"a": 1}) != pairing.fallback_id("T", {"a": 2})
 
 
 def test_hook_survives_closed_stdout(monkeypatch):

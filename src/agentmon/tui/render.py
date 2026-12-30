@@ -851,7 +851,8 @@ def events_text(snap: dict | None, width: int = 60, limit: int = 100) -> Text:
         a = agents.get(ev["agent"] or "")
         kind = _EVENT_KIND.get(ev["type"], ev["type"])
         body = ev["text"]
-        for prefix, label in (("queued ", "queued"), ("start ", "start"), ("done ", "result"), ("failed ", "error")):
+        for prefix, label in (("queued ", "queued"), ("start ", "start"), ("done ", "result"), ("ended ", "result"),
+                              ("failed ", "error")):
             if ev["type"] in ("step_start", "step_end") and body.startswith(prefix):
                 kind, body = label, body[len(prefix):]
                 break

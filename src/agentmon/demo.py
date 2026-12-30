@@ -81,6 +81,7 @@ SCRIPT: list[tuple[float, str, dict]] = [
     (66.2, "step_start", {"step": "s6", "agent": "orch", "title": "Await & report"}),
     (70.5, "step_end", {"step": "s6", "summary": "report sent"}),
     (70.5, "message", {"agent": "orch", "to": "user", "text": "PKCE refactor done · 42 tests passing"}),
+    (70.55, "agent_end", {"agent": "orch", "status": "done"}),
     (70.6, "run_end", {"status": "done"}),
 ]
 

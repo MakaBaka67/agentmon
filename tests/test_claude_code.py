@@ -5,6 +5,8 @@ import itertools
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from agentmon import paths, store
 from agentmon.hooks import claude_code as cc
 from agentmon.tail import RunWatcher
@@ -24,7 +26,13 @@ def feed(*payloads):
     return w.run
 
 
-def test_full_session_maps_to_run(monkeypatch):
+@pytest.mark.parametrize("proof", [True, False])
+def test_full_session_maps_to_run(monkeypatch, tmp_path, proof):
+    transcript = tmp_path / "sess-1.jsonl"
+    if proof:
+        meta = tmp_path / "sess-1" / "subagents" / "agent-ag-9.meta.json"
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps({"toolUseId": "t2"}), encoding="utf-8")
     ticks = itertools.count()  # each hook gets its own millisecond: within one, ends are listed after messages
     monkeypatch.setattr(cc, "time", SimpleNamespace(time=lambda: 1_800_000_000 + next(ticks) / 1000))
     run = feed(
@@ -34,7 +42,7 @@ def test_full_session_maps_to_run(monkeypatch):
         payload("PostToolUse", tool_name="Grep", tool_input={"pattern": "login"}, tool_use_id="t1",
                 tool_response={"numFiles": 3}),
         payload("PreToolUse", tool_name="Task", tool_input={"subagent_type": "reviewer"}, tool_use_id="t2"),
-        payload("SubagentStart", agent_id="ag-9", agent_type="reviewer"),
+        payload("SubagentStart", agent_id="ag-9", agent_type="reviewer", transcript_path=str(transcript)),
         payload("PreToolUse", tool_name="Bash", tool_input={"command": "pytest -q"}, tool_use_id="t3",
                 agent_id="ag-9", agent_type="reviewer"),
         payload("PostToolUseFailure", tool_name="Bash", tool_use_id="t3", agent_id="ag-9", error="exit 1"),
@@ -48,9 +56,10 @@ def test_full_session_maps_to_run(monkeypatch):
     assert run.agents["main"].model == "claude-opus"
     assert run.steps["t1"].title == "Grep · login" and run.steps["t1"].summary == "3 files"
     assert run.agents["ag-9"].name == "reviewer"
-    assert run.agents["ag-9"].spawned_by == "t2"
+    assert run.agents["ag-9"].spawned_by == ("t2" if proof else None)
+    assert run.agents["ag-9"].parent == ("main" if proof else None)
     assert run.steps["t3"].agent == "ag-9" and run.steps["t3"].status == "error"
-    assert run.steps["t3"].deps == ["t2"]
+    assert run.steps["t3"].deps == (["t2"] if proof else [])
     assert run.errors == 1
     assert run.messages[-1].dst == "user"
 

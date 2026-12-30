@@ -1,22 +1,17 @@
-"""Small per-run state shared between hook invocations (each hook is a fresh process).
+"""Codex token totals, shared between hook invocations (each hook is a fresh process).
 
-Gemini CLI and Kimi CLI send no tool-call id on the "after" hook, so a step is paired with its start by
-hashing the tool name and input; the oldest open step with that hash is closed first. Codex's per-request
-token counts are accumulated here too, because ``usage`` events carry absolute totals.
-
-Gemini and Kimi run tool calls in parallel and Codex runs async hooks concurrently, so every read-modify-write
-holds a lock file. shortcut: if the lock can't be taken within ~2 s (or the OS refuses) the update goes ahead
-unlocked rather than losing the event, so a pathological pile-up can still mis-pair a step.
+Codex's per-request token counts are accumulated here because ``usage`` events carry absolute totals. Codex runs
+async hooks concurrently, so every read-modify-write holds a lock file. shortcut: if the lock can't be taken within
+~2 s (or the OS refuses) the update goes ahead unlocked rather than losing it, so a pathological pile-up can
+miscount.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import time
-from typing import Any
 
 from .. import paths
 
@@ -81,45 +76,6 @@ def _locked(run: str):
                 lock.unlink()
 
 
-def _key(tool: str, tool_input: Any) -> str:
-    text = tool + json.dumps(tool_input, sort_keys=True, default=str)
-    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
-
-
-def fallback_id(tool: str, tool_input: Any) -> str:
-    """Same id for a call's start and end when the state file can't be used (identical calls then share a step)."""
-    return f"{_key(tool, tool_input)}-fb"
-
-
-def begin(run: str, tool: str, tool_input: Any) -> str:
-    """Id for a tool call that is starting."""
-    key = _key(tool, tool_input)
-    with _locked(run):
-        state = _load(run)
-        state["seq"] = state.get("seq", 0) + 1
-        sid = f"{key}-{state['seq']}"
-        state.setdefault("open", {}).setdefault(key, []).append(sid)
-        _save(run, state)
-    return sid
-
-
-def end(run: str, tool: str, tool_input: Any) -> str:
-    """Id of the start this finished call belongs to (a fresh id if its start was never seen)."""
-    key = _key(tool, tool_input)
-    with _locked(run):
-        state = _load(run)
-        queue = state.get("open", {}).get(key)
-        if queue:
-            sid = queue.pop(0)
-            if not queue:
-                del state["open"][key]
-        else:
-            state["seq"] = state.get("seq", 0) + 1
-            sid = f"{key}-x{state['seq']}"
-        _save(run, state)
-    return sid
-
-
 def add_tokens(run: str, agent: str, tokens: dict[str, int]) -> dict[str, int]:
     """Add one request's token counts to the agent's running totals and return the totals."""
     with _locked(run):
@@ -129,10 +85,3 @@ def add_tokens(run: str, agent: str, tokens: dict[str, int]) -> dict[str, int]:
             totals[name] = int(totals.get(name, 0)) + int(value or 0)
         _save(run, state)
     return dict(totals)
-
-
-def clear(run: str) -> None:
-    try:
-        _file(run).unlink()
-    except OSError:
-        pass

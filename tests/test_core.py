@@ -46,18 +46,20 @@ def test_parse_ts_accepts_epoch_and_iso():
 
 
 # ---------------------------------------------------------------------- reducer
-def test_deps_inferred_within_agent_and_from_spawn():
-    run = store.load([
-        ev("agent_start", agent="lead"),
-        ev("step_start", step="s1", agent="lead", tool="Agent", title="Spawn helper",
-           input={"subagent_type": "helper"}),
-        ev("agent_start", agent="h1", name="helper", kind="helper", parent="lead"),
-        ev("step_start", step="h-a", agent="h1", title="first"),
-        ev("step_start", step="h-b", agent="h1", title="second"),
-    ])
-    assert run.agents["h1"].spawned_by == "s1"
-    assert run.steps["h-a"].deps == ["s1"]
-    assert run.steps["h-b"].deps == ["h-a"]
+def test_deps_inferred_within_agent_and_only_from_a_stated_spawn():
+    # the five ways to state who started an agent are in test_lifecycle
+    for stated, first in (({}, []), ({"spawned_by": "s1"}, ["s1"])):
+        run = store.load([
+            ev("agent_start", agent="lead"),
+            ev("step_start", step="s1", agent="lead", tool="Agent", title="Spawn helper",
+               input={"subagent_type": "helper"}),
+            ev("agent_start", agent="h1", name="helper", kind="helper", parent="lead", **stated),
+            ev("step_start", step="h-a", agent="h1", title="first"),
+            ev("step_start", step="h-b", agent="h1", title="second"),
+        ])
+        assert run.agents["h1"].parent == "lead" and run.agents["h1"].spawned_by == stated.get("spawned_by")
+        assert run.steps["h-a"].deps == first
+        assert run.steps["h-b"].deps == ["h-a"]
 
 
 def test_out_of_order_end_before_start_does_not_downgrade():

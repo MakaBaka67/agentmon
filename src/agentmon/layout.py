@@ -4,7 +4,7 @@ Produces *grid* coordinates only (lanes/rows, levels/columns, message rows). The
 web UI scales them to pixels; the terminal UI scales them to character cells.
 
 Edge ``kind`` values: ``done`` (finished hand-off), ``active`` (target running),
-``pending`` (target queued), ``error`` (source failed).
+``pending`` (target queued), ``error`` (source failed), ``unknown`` (result of either end not known).
 """
 
 from __future__ import annotations
@@ -18,14 +18,15 @@ USER = "user"
 TOOLS = "tools"
 
 
-def _edge_kind(src: "Step", dst: "Step") -> str:
-    if src.status == "error":
+def _edge_kind(run: "Run", src: "Step", dst: "Step") -> str:
+    before, after = run.step_status(src), run.step_status(dst)
+    if before == "error":
         return "error"
-    if dst.status == "queued":
+    if after == "queued":
         return "pending"
-    if dst.status == "running":
+    if after == "running":
         return "active"
-    return "done"
+    return "unknown" if "unknown" in (before, after) else "done"
 
 
 def _edges(run: "Run") -> list[dict]:
@@ -35,7 +36,7 @@ def _edges(run: "Run") -> list[dict]:
         for dep in dst.deps:
             src = run.steps.get(dep)
             if src is not None:
-                out.append({"src": dep, "dst": sid, "kind": _edge_kind(src, dst),
+                out.append({"src": dep, "dst": sid, "kind": _edge_kind(run, src, dst),
                             "cross": src.agent != dst.agent})
     return out
 
@@ -70,10 +71,7 @@ def critical_path(run: "Run") -> list[str]:
     prev: dict[str, str | None] = {}
     for sid in run.order:
         s = run.steps[sid]
-        if s.started is None:
-            dur = 0.0
-        else:
-            dur = max(0.0, (s.ended if s.ended is not None else clock) - s.started)
+        dur = max(0.0, run.step_duration(s, clock) or 0.0)
         top, top_dep = 0.0, None
         for dep in s.deps:
             if dep in best and best[dep] > top:
@@ -120,7 +118,7 @@ def sequence(run: "Run") -> dict:
         kind = m.kind
         if m.step and kind == "call":
             step = run.steps.get(m.step)
-            if step is not None and step.status == "running":
+            if step is not None and run.step_status(step) == "running":
                 kind = "running"
         rows.append({"ts": m.ts, "src": m.src, "dst": m.dst, "label": m.label, "kind": kind, "step": m.step})
     activations = {}
@@ -142,11 +140,8 @@ def timeline(run: "Run") -> dict:
             s = run.steps[sid]
             if s.agent != aid:
                 continue
-            start = s.started if s.started is not None else None
-            if start is None:
-                bars.append({"step": sid, "start": clock, "end": clock, "status": s.status, "title": s.title})
-                continue
-            bars.append({"step": sid, "start": start, "end": s.ended if s.ended is not None else clock,
-                         "status": s.status, "title": s.title})
+            end = run.shown_end(s, clock)
+            start = min(s.started, end) if s.started is not None else end  # an end can be earlier than its start
+            bars.append({"step": sid, "start": start, "end": end, "status": run.step_status(s), "title": s.title})
         out.append({"agent": aid, "bars": bars})
     return {"t0": t0, "t1": max(clock, t0 + 1.0), "lanes": out}
