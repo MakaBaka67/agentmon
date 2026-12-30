@@ -47,7 +47,7 @@ def cmd_web(args) -> int:
             return 2
         raise
     _name_other_files(args.run)
-    return serve(run=args.run, host=args.host, port=args.port, open_browser=args.open)
+    return serve(run=args.run, port=args.port, open_browser=args.open)
 
 
 def cmd_tui(args) -> int:
@@ -229,7 +229,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("web", help="open the web dashboard")
     w.add_argument("--run", help="run id or file (default: newest)")
-    w.add_argument("--host", default="127.0.0.1")
     w.add_argument("--port", type=int, default=8765)
     w.add_argument("--open", action="store_true", help="open a browser tab")
     w.set_defaults(func=cmd_web)

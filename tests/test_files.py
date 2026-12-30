@@ -42,12 +42,18 @@ def _both() -> tuple[Path, Path]:
 def client():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
+    import webclients
 
-    from agentmon import auth
-    from agentmon.web import server
+    return webclients.viewer()
 
-    return TestClient(server.create_app(), headers={"Authorization": f"Bearer {auth.load_or_create()}"})
+
+@pytest.fixture
+def sender():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    import webclients
+
+    return webclients.sender()
 
 
 # --------------------------------------------------------------------------- names
@@ -226,13 +232,13 @@ def test_a_failed_hook_is_counted_for_the_file_of_its_provider(agent, monkeypatc
     assert sink.failures(path) == 2 and sink.failures(paths.run_file("s")) == 0
 
 
-def test_a_failed_emit_or_post_is_counted_for_the_file_of_its_provider(client, monkeypatch, capsys):
+def test_a_failed_emit_or_post_is_counted_for_the_file_of_its_provider(sender, monkeypatch, capsys):
     def full(*_args, **_kw):
         raise OSError(28, "invented")
 
     monkeypatch.setattr(sink, "append", full)
     assert cli.main(["emit", "note", "--run", "r", "--set", "text=x", "--set", "provider=5"]) == 1
-    assert client.post("/api/events", json={**_note(), "provider": "5"}).status_code == 500
+    assert sender.post("/api/events", json={**_note(), "provider": "5"}).status_code == 500
     assert sink.failures(paths.run_file("r", "5")) == 2 and sink.failures(paths.run_file("r")) == 0
 
 
@@ -319,13 +325,13 @@ def test_a_sessions_folder_that_is_the_old_folder_is_not_written():
 
 
 @pytest.mark.parametrize("kind", ["hard link", "symlink"])
-def test_a_post_never_writes_through_a_linked_session_file(client, tmp_path, kind):
+def test_a_post_never_writes_through_a_linked_session_file(sender, tmp_path, kind):
     old, elsewhere = _legacy("old", _note()), tmp_path / "elsewhere"
     elsewhere.write_bytes(b"mine\n")
     before = old.read_bytes()
     for run, target in (("r", old), ("s", elsewhere)):
         _link(kind, target, paths.run_file(run))
-        assert client.post("/api/events", json=_note(run)).status_code == 500
+        assert sender.post("/api/events", json=_note(run)).status_code == 500
         assert sink.failures(paths.run_file(run)) == 1
     assert old.read_bytes() == before and elsewhere.read_bytes() == b"mine\n"
 

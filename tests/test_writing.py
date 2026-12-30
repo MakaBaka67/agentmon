@@ -88,15 +88,12 @@ def names_in(path):
 
 
 @pytest.fixture
-def client():
+def sender():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
+    import webclients
 
-    from agentmon import auth
-    from agentmon.web import server
-
-    return TestClient(server.create_app(), headers={"Authorization": f"Bearer {auth.load_or_create()}"})
+    return webclients.sender()
 
 
 def test_encode_gives_one_framed_line():
@@ -200,11 +197,11 @@ def test_killed_writers_damage_at_most_their_own_event(tmp_path):
     assert max(names.values()) == 1 and damaged <= 6
 
 
-def test_a_batch_whose_last_event_is_too_large_writes_nothing(client):
+def test_a_batch_whose_last_event_is_too_large_writes_nothing(sender):
     # The body stays below its own limit: each 1e15 is stored as 1000000000000000.0.
     body = (b'[{"type": "note", "run": "b", "text": "small"}, {"type": "note", "run": "b", "text": "large", "n": ['
             + b",".join([b"1e15"] * 100_000) + b"]}]")
-    res = client.post("/api/events", content=body, headers={"content-type": "application/json"})
+    res = sender.post("/api/events", content=body, headers={"content-type": "application/json"})
     assert res.status_code == 400 and res.json()["code"] == "too_large" and res.json()["error"].startswith("event 1:")
     assert not paths.run_file("b").exists()
 
@@ -826,14 +823,14 @@ def test_an_llm_event_and_its_failure_line_share_one_wait(monkeypatch):
     assert waits and sum(waits) <= 0.05
 
 
-def test_web_notes_a_failed_write_for_its_own_file_only(client, monkeypatch):
+def test_web_notes_a_failed_write_for_its_own_file_only(sender, monkeypatch):
     full_disk_for(monkeypatch, lambda data: b'"run":"b"' in data)
     batch = [{"type": "note", "run": run, "text": "SECRET-TEXT"} for run in ("a", "b")]
-    res = client.post("/api/events", json=batch)  # raises whatever leaves the app: uvicorn would print its message
+    res = sender.post("/api/events", json=batch)  # raises whatever leaves the app: uvicorn would print its message
     assert res.status_code == 500 and res.json() == {"error": "the events could not be confirmed as stored"}
     assert len(stored("a")) == 1 and recorded() == [(named("b"), "b", "note", "OSError 28")]
     assert sink.failures(paths.run_file("a")) == 0 and sink.failures(paths.run_file("b")) == 1
-    assert client.post("/api/events", json=[batch[0], {"type": "nope", "run": "a"}]).status_code == 400
+    assert sender.post("/api/events", json=[batch[0], {"type": "nope", "run": "a"}]).status_code == 400
     assert sink.failures(paths.run_file("a")) == 0  # refused and answered: no write was tried
 
 

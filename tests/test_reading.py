@@ -126,12 +126,9 @@ def test_oversized_time_is_refused(tmp_path, ts):
 def client():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
+    import webclients
 
-    from agentmon import auth
-    from agentmon.web import server
-
-    return TestClient(server.create_app(), headers={"Authorization": f"Bearer {auth.load_or_create()}"})
+    return webclients.viewer()
 
 
 @pytest.fixture

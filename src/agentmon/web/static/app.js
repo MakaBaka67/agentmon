@@ -22,6 +22,7 @@ const state = {
   filter: "all", mode: "latest",  // stream mode: "default" (server's choice), "latest", or "run" (a specific run id)
   runId: null,
   runs: [], runsSig: "", es: null, graphSig: {}, eventsSig: "",
+  timelineAt: 0,                  // performance.now() when the timeline was last drawn
 };
 try { const t = localStorage.getItem("agentmon.tab"); if (TABS.includes(t)) state.tab = t; } catch (_) { /* storage may be blocked */ }
 if (TABS.includes(location.hash.slice(1))) state.tab = location.hash.slice(1); // deep link: /#dag
@@ -110,7 +111,11 @@ function connect() {
   });
   es.addEventListener("empty", () => showEmpty(true));
   es.onopen = () => { $("conn").hidden = true; };
-  es.onerror = () => { $("conn").hidden = false; }; // EventSource retries by itself
+  es.onerror = () => {
+    $("conn").hidden = false;
+    // EventSource retries a dropped connection by itself, but gives up after a refusal such as 503.
+    if (es.readyState === EventSource.CLOSED) setTimeout(() => { if (state.es === es) connect(); }, 5000);
+  };
 }
 
 function showEmpty(on) {
@@ -539,16 +544,19 @@ const tickLabel = (sec) => (sec < 60 ? (Number.isInteger(sec) ? sec : sec.toFixe
 
 function renderTimeline(snap) {
   const tl = snap.layouts.timeline, agents = agentsById(), root = $("timeline-body");
-  const live = snap.run.status === "running";
-  $("timeline-sub").textContent = `${fDur(tl.t1 - tl.t0)} total`;
+  state.timelineAt = performance.now();
+  const live = snap.run.status === "running", steps = stepsById();
+  const now = liveNow(), t1 = Math.max(now, tl.t0 + 1); // the snapshot can be old: nothing is sent while a run is silent
+  $("timeline-sub").textContent = `${fDur(t1 - tl.t0)} total`;
   if (!tl.lanes.length) { root.replaceChildren(noGraph("No steps yet.")); return; }
   const LABEL = 130, PADR = 28, AXIS = 28, BAR = 18, GAP = 5;
-  const W = Math.max(root.clientWidth || 900, 640), span = tl.t1 - tl.t0;
+  const W = Math.max(root.clientWidth || 900, 640), span = t1 - tl.t0;
   const x = (t) => LABEL + ((t - tl.t0) / span) * (W - LABEL - PADR);
   // stack overlapping bars within a lane into sub-rows
   const laid = tl.lanes.map((lane) => {
     const ends = [];
-    const bars = lane.bars.map((b) => {
+    const bars = lane.bars.map((bar) => {
+      const st = steps.get(bar.step), b = { ...bar, start: st.started ?? now, end: st.started == null ? now : st.ended ?? now };
       const xs = x(b.start), xe = Math.max(x(b.end), xs + (b.status === "queued" ? 8 : 3));
       let row = ends.findIndex((e) => e <= xs - 2);
       if (row < 0) row = ends.length;
@@ -587,7 +595,7 @@ function renderTimeline(snap) {
   });
   svg.append(grid, body);
   if (live) {
-    const nx = x(tl.t1);
+    const nx = x(t1);
     svg.append(s("line", { class: "now-line", x1: nx, x2: nx, y1: AXIS - 8, y2: H }),
       s("text", { x: nx - 4, y: 14, "text-anchor": "end", "font-size": 10.5, "font-weight": 600, fill: C.amber, text: "now" }));
   }
@@ -706,7 +714,7 @@ function renderContext(snap) {
 }
 
 // -------------------------------------------------------------------- ticker
-/** Advances clocks between snapshots (running steps, elapsed tile) without re-rendering. */
+/** Advances clocks between snapshots (running steps, elapsed tile, once a second the timeline). */
 function tick() {
   const snap = state.snap;
   if (!snap || snap.run.status !== "running") return;
@@ -720,6 +728,7 @@ function tick() {
   const dur = document.querySelector("[data-insp-dur]");
   const cur = state.selected && steps.has(state.selected) ? state.selected : snap.focus;
   if (dur && cur && steps.has(cur)) dur.textContent = fDur(stepDuration(steps.get(cur)));
+  if (performance.now() - state.timelineAt >= 1000) { renderTimeline(snap); applySelection(); }
 }
 
 // -------------------------------------------------------------------- wiring

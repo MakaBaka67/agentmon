@@ -49,13 +49,18 @@ def test_emit_cli_reports_nan_as_an_invalid_event(capsys):
 def client():
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
-    from fastapi.testclient import TestClient
+    import webclients
 
-    from agentmon.web import server
+    return webclients.viewer()
 
-    from agentmon import auth
 
-    return TestClient(server.create_app(), headers={"Authorization": f"Bearer {auth.load_or_create()}"})
+@pytest.fixture
+def sender():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    import webclients
+
+    return webclients.sender()
 
 
 JSON = {"content-type": "application/json"}
@@ -65,18 +70,18 @@ JSON = {"content-type": "application/json"}
     b'{"type":"note","run":"web-nan","text":"x","ts":NaN}',
     b'{"type":"usage","run":"web-nan","agent":"a","tokens":{"in":Infinity}}',
 ])
-def test_post_with_nan_is_rejected_and_nothing_is_written(client, body):
-    res = client.post("/api/events", content=body, headers=JSON)
+def test_post_with_nan_is_rejected_and_nothing_is_written(client, sender, body):
+    res = sender.post("/api/events", content=body, headers=JSON)
     assert res.status_code == 400 and not paths.run_file("web-nan").exists()
     assert client.get("/api/runs").status_code == 200
 
 
-def test_post_error_does_not_echo_the_senders_input(client):
-    res = client.post("/api/events", content=json.dumps({"type": "<script>alert(1)</script>", "run": "r"}),
+def test_post_error_does_not_echo_the_senders_input(sender):
+    res = sender.post("/api/events", content=json.dumps({"type": "<script>alert(1)</script>", "run": "r"}),
                       headers=JSON)
     assert res.status_code == 400
     assert res.json()["code"] == "unknown_type" and "script" not in res.text
-    res = client.post("/api/events", content=b'{"type":"note","run":"r","text":"x","ts":"not-a-time"}', headers=JSON)
+    res = sender.post("/api/events", content=b'{"type":"note","run":"r","text":"x","ts":"not-a-time"}', headers=JSON)
     assert res.json()["code"] == "bad_ts" and "not-a-time" not in res.text
 
 

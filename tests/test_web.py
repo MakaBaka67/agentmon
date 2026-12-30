@@ -10,9 +10,10 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+import webclients  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from agentmon import auth, demo, events, sink  # noqa: E402
+from agentmon import demo, events, sink  # noqa: E402
 from agentmon.web import server  # noqa: E402
 
 
@@ -26,7 +27,12 @@ def _seed_demo() -> str:
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(server.create_app(), headers={"Authorization": f"Bearer {auth.load_or_create()}"})
+    return webclients.viewer()
+
+
+@pytest.fixture
+def sender() -> TestClient:
+    return webclients.sender()
 
 
 def test_index_and_static(client):
@@ -59,19 +65,19 @@ def test_snapshot_ok_and_404(client):
     assert client.get("/api/runs/..%2f..%2fetc%2fpasswd/snapshot").status_code == 404
 
 
-def test_post_valid_event_visible_in_snapshot(client):
+def test_post_valid_event_visible_in_snapshot(client, sender):
     body = [
         {"type": "run_start", "run": "http-run", "title": "from http"},
         {"type": "agent_start", "run": "http-run", "agent": "a1", "name": "Agent One"},
         {"type": "step_start", "run": "http-run", "agent": "a1", "step": "x1", "title": "Think"},
     ]
-    res = client.post("/api/events", json=body)
+    res = sender.post("/api/events", json=body)
     assert res.status_code == 200 and res.json() == {"accepted": 3}
     snap = client.get("/api/runs/http-run/snapshot").json()
     assert snap["run"]["title"] == "from http"
     assert [s["id"] for s in snap["steps"]] == ["x1"]
     # a single object is accepted too, and v/ts are filled in
-    one = client.post("/api/events", json={"type": "step_end", "run": "http-run", "step": "x1"})
+    one = sender.post("/api/events", json={"type": "step_end", "run": "http-run", "step": "x1"})
     assert one.json() == {"accepted": 1}
     line = json.loads(client.get("/api/runs/http-run/events.jsonl").text.splitlines()[-1])
     assert line["v"] == events.SCHEMA_VERSION and "ts" in line
@@ -84,21 +90,21 @@ def test_post_valid_event_visible_in_snapshot(client):
     [],                                                       # empty batch
     "just a string",
 ])
-def test_post_invalid_is_400(client, payload):
-    res = client.post("/api/events", json=payload)
+def test_post_invalid_is_400(sender, payload):
+    res = sender.post("/api/events", json=payload)
     assert res.status_code == 400
     assert res.json()["error"]
 
 
-def test_post_bad_json_and_content_type(client):
-    assert client.post("/api/events", content=b"{nope", headers={"content-type": "application/json"}).status_code == 400
+def test_post_bad_json_and_content_type(sender):
+    assert sender.post("/api/events", content=b"{nope", headers={"content-type": "application/json"}).status_code == 400
     # text/plain is refused so cross-site pages can't write events without a CORS preflight
-    assert client.post("/api/events", content=b"{}", headers={"content-type": "text/plain"}).status_code == 415
+    assert sender.post("/api/events", content=b"{}", headers={"content-type": "text/plain"}).status_code == 415
 
 
-def test_bad_batch_writes_nothing(client):
+def test_bad_batch_writes_nothing(client, sender):
     good = {"type": "run_start", "run": "atomic"}
-    res = client.post("/api/events", json=[good, {"type": "nope", "run": "atomic"}])
+    res = sender.post("/api/events", json=[good, {"type": "nope", "run": "atomic"}])
     assert res.status_code == 400
     assert client.get("/api/runs").json() == []
 
