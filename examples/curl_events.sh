@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Send events over HTTP to a running `agentmon web` (default http://127.0.0.1:8765).
-# Useful when the agent runs on another machine or in a container.
+# Useful when the agent runs on another machine (through an SSH tunnel to this port) or in a container (which
+# needs host networking or such a tunnel).
 set -euo pipefail
 URL="${AGENTMON_URL:-http://127.0.0.1:8765}/api/events"
 RUN="curl-demo-$$"
-# `agentmon web` requires its token (see ~/.agentmon/web-token). On another machine, copy it and set AGENTMON_TOKEN.
+# The token in ~/.agentmon/web-token can only send events. On another machine, copy it and set AGENTMON_TOKEN.
 TOKEN="${AGENTMON_TOKEN:-$(cat "${AGENTMON_HOME:-$HOME/.agentmon}/web-token")}"
 
 post() { curl -fsS -X POST "$URL" -H 'content-type: application/json' -H "Authorization: Bearer $TOKEN" -d "$1" >/dev/null; }

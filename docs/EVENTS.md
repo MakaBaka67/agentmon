@@ -14,7 +14,7 @@ There are three ways to send events:
 |---|---|---|
 | Append to the run file | Your agent runs on the same machine | `examples/python_emitter.py` |
 | `agentmon emit` | Shell scripts, or piping JSONL from another process | `my-agent \| agentmon emit - --run job-42` |
-| `POST /api/events` | Agents on another host (requires `agentmon web`; send `Authorization: Bearer <contents of ~/.agentmon/web-token>`) | `examples/curl_events.sh` |
+| `POST /api/events` | Agents on another host through an SSH tunnel, or in a container with host networking or a tunnel (requires `agentmon web`; send `Authorization: Bearer <contents of ~/.agentmon/web-token>`, which can only send) | `examples/curl_events.sh` |
 
 ## Common fields
 

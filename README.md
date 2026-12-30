@@ -143,12 +143,18 @@ There are runnable versions in [`examples/`](examples).
 | `agentmon demo [--speed N] [--instant] [--until SECONDS]` | Scripted sample run |
 | `agentmon runs` | List recorded runs |
 
-**Web access token.** `agentmon web` generates a random token in `~/.agentmon/web-token` (readable only by you) and
-prints a URL ending in `?token=…`; opening it sets a browser cookie and drops the token from the address bar.
-Without the token every route, including `POST /api/events`, answers `401`, so other users on the same machine can't
-read your prompts or write fake events. Scripts send `Authorization: Bearer $(cat ~/.agentmon/web-token)`. Delete the
-file to rotate the token. The token and your runs travel unencrypted if you bind a non-loopback `--host`, so prefer
-an SSH port-forward.
+**Access.** `agentmon web` listens on this machine only. It prints a link that works once, within 60 seconds, and signs
+in that browser. In a terminal, press Enter in its window for another link. Viewing ends when the server stops, or
+after 12 hours without a connection. If your browser does not know `agentmon.localhost`, add it to your hosts file as
+127.0.0.1.
+
+Scripts can **send** events with `Authorization: Bearer $(cat ~/.agentmon/web-token)`. That token cannot read runs.
+`agentmon web` creates it, readable only by you, and prints where it is (`AGENTMON_HOME` moves it). Delete the file and
+restart `agentmon web` to replace it, also if `agentmon web` says that others can access it.
+
+`--open` opens a browser on Windows only; elsewhere it prints the link. To view from another device, forward the port
+(`ssh -L 8765:127.0.0.1:8765 user@host`, with your `--port` if you set one), then open the printed `agentmon.localhost`
+link on that device within 60 seconds. The page does not answer to `localhost` or an IP address.
 
 Runs are plain JSONL files in `~/.agentmon/sessions/` (set `AGENTMON_HOME` to move them, on a local disk). Files from
 older versions stay in `~/.agentmon/runs/` and still open. Copy one anywhere and open it with
@@ -156,8 +162,7 @@ older versions stay in `~/.agentmon/runs/` and still open. Copy one anywhere and
 
 ## Security
 
-`agentmon web` binds to `127.0.0.1`. `POST /api/events` writes files, so only bind to another
-interface (`--host 0.0.0.0`) on a network you trust. Run files can contain tool inputs and
+`agentmon web` listens on `127.0.0.1` and `::1` (where the machine has IPv6) and cannot be opened to the network. Run files can contain tool inputs and
 outputs (file paths, commands, snippets of code), so treat `~/.agentmon` like your shell history.
 
 ## Docs
